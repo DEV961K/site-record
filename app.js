@@ -3,7 +3,7 @@
    voice notes, filing suggestions and Excel export. All data stays on the device
    (IndexedDB). Network is only used for address lookup (OpenStreetMap Nominatim),
    weather (Open-Meteo) and, if the user adds a key, OpenAI transcription. */
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
