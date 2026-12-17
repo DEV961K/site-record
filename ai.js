@@ -12,7 +12,7 @@ const DUE_TYPES = ['Rectify defect', 'Complete works', 'Submit notice', 'Submit 
 /* ---------- helpers ---------- */
 const sentenceSplit = t => String(t || '').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+|\s*;\s*|\s+(?:also|and also|another thing|next thing|secondly|thirdly)[,:]?\s+/i).map(s => s.trim().replace(/^(and|but|so|then)\s+/i, '')).filter(s => s.length > 3);
 // clauses: sentences further split at commas and 'and then', for picking every category and trade mentioned
-const clauseSplit = t => sentenceSplit(t).flatMap(s => s.split(/\s*,\s*|\s+(?:and then|but|as|because|while|during)\s+/i)).map(s => s.trim()).filter(s => s.length > 3);
+const clauseSplit = t => sentenceSplit(t).flatMap(s => s.split(/\s*,\s*|\s+(?:and then|but|as|because|while|during)\s+|\s+and\s+(?=(?:the|there|theres|a|an|also|then|we|they|it|its|our)\b)/i)).map(s => s.trim()).filter(s => s.length > 3);
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const WD = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const joinS = parts => parts.map(p => String(p || '').trim()).filter(Boolean).map((p, i, a) => i < a.length - 1 && !/[.!?]$/.test(p) ? p + '.' : p).join(' ');
@@ -427,7 +427,7 @@ function annoGeometry(box, tx, ty) {
   const s = Math.min(Math.abs((box.w / 2) / (dx || 1e-9)), Math.abs((box.h / 2) / (dy || 1e-9)));
   return { sx: cx + dx * Math.min(s, 1), sy: cy + dy * Math.min(s, 1) };
 }
-function renderAnnos() { drawAnnoOverlay(); renderAnnoList(); }
+function renderAnnos() { drawAnnoOverlay(); renderAnnoList(); updateTapHint(); }
 function drawAnnoOverlay() {
   const it = S.cur; const wrap = $('annoWrap'); if (!it || !wrap) return;
   const isPhoto = it.kind === 'photo';

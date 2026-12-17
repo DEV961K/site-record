@@ -3,7 +3,7 @@
    voice notes, filing suggestions and Excel export. All data stays on the device
    (IndexedDB). Network is only used for address lookup (OpenStreetMap Nominatim),
    weather (Open-Meteo) and, if the user adds a key, OpenAI transcription. */
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -390,7 +390,7 @@ function scoreList(list, text, useName = true) {
   const masked = maskText(text); const isCat = list === S.lists.categories;
   return list.map(e => {
     let s = 0;
-    if (useName) for (const part of e.name.split(/[\/,()]/)) if (part.trim() && hasW(text, masked, part.trim().toLowerCase())) s += 2;
+    if (useName) for (const part of e.name.split(/[\/,()]/)) { const p = part.trim().toLowerCase(); if (p && (hasW(text, masked, p) || (p.length > 4 && /s$/.test(p) && hasW(text, masked, p.slice(0, -1))))) s += 2; }
     const seen = new Set();
     for (const k of e.kw) { const st = k.replace(/(es|s)$/, ''); if (seen.has(st)) continue; if (hasW(text, masked, k)) { seen.add(st); s += k.includes(' ') ? 2 : 1; } }
     if (s > 0 && isCat) s += CAT_RANK(e.name);
@@ -461,7 +461,7 @@ function applySuggestions(it) {
   if (!m.safety) { const safetyish = it.categories.some(c => /safety/i.test(c)) || sg.saf[0]?.score >= 2; it.safety = safetyish && sg.saf[0] ? sg.saf[0].name : ''; a.safety = true; }
   if (!m.activity) {
     const top = sg.act[0];
-    if (top && top.score >= 2) { it.activityId = top.a.id; it.activityName = top.a.name; a.activity = true; }
+    if (top && top.score >= 2 && !top.a.sample) { it.activityId = top.a.id; it.activityName = top.a.name; a.activity = true; }
     else if (a.activity) { it.activityId = ''; it.activityName = ''; }
   }
   if (!it.trades.length && it.activityName && !m.trades) {
@@ -479,9 +479,11 @@ const V = { on: false };
 const clipText = c => (c.text ?? (c.cloud || c.live || '')).trim();
 const transcriptOf = it => (it.voices || []).map(clipText).filter(Boolean).join('\n');
 const micInfo = m => { $('micInfo').textContent = m || ''; $('micInfo').hidden = !m; };
+// a new listening session continues the sentence unless it ended with punctuation
+const joinCont = (p, s) => { p = (p || '').trim(); s = (s || '').trim(); if (!p) return s; if (!s) return p; if (!/[.!?]$/.test(p)) s = s[0].toLowerCase() + s.slice(1); return p + ' ' + s; };
 const capFirst = s => s ? s[0].toUpperCase() + s.slice(1) : s;
 const joinSp = (a, b) => { a = String(a || '').trim(); b = capFirst(String(b || '').trim()); if (!a) return b; if (!b) return a; return /[.!?,;:]$/.test(a) ? a + ' ' + b : a + '. ' + b; };
-function growNote() { const t = $('shNote'); t.style.height = 'auto'; t.style.height = Math.min(Math.max(t.scrollHeight + 2, 84), 260) + 'px'; }
+function growNote() { const t = $('shNote'); t.style.height = 'auto'; t.style.height = Math.min(Math.max(t.scrollHeight + 2, 52), 220) + 'px'; }
 function showNote(it) { if (S.cur !== it) return; const t = $('shNote'); if (t.value !== (it.note || '')) { t.value = it.note || ''; growNote(); } }
 function sheetVideo() { return $('shMedia').querySelector('video'); }
 // iOS sometimes returns each result as the whole phrase so far; keep only the longest version.
@@ -497,7 +499,7 @@ function srText(results) {
   return parts.join(' ');
 }
 function writeLive() {
-  const it = V.item; V.clip.live = [V.prev, V.sess].filter(Boolean).join(' ').trim();
+  const it = V.item; V.clip.live = joinCont(V.prev, V.sess);
   it.note = joinSp(V.base, V.clip.live); V.written = it.note; showNote(it); if (it.note) $('talkHint').textContent = ''; liveSuggest();
 }
 // Must be called straight from the tap, so iOS allows the microphone, keyboard and video.
@@ -547,8 +549,8 @@ async function startRec() {
 function startSR() {
   try {
     const r = new SRec(); r.lang = 'en-AU'; r.continuous = true; r.interimResults = true;
-    r.onaudiostart = () => { V.heard = true; };
-    r.onresult = e => { if (V.recog !== r) return; V.sess = srText(e.results); writeLive(); };
+    r.onaudiostart = () => { V.heard = true; r.alive = true; };
+    r.onresult = e => { r.alive = true; if (V.recog !== r) return; V.sess = srText(e.results); writeLive(); };
     r.onerror = e => {
       if (V.recog !== r) return;
       if (['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported'].includes(e.error)) {
@@ -561,8 +563,13 @@ function startSR() {
     };
     r.onend = () => {
       if (V.recog !== r) return;
-      if (V.sess) { V.prev = [V.prev, V.sess].filter(Boolean).join(' '); V.sess = ''; }
-      if (V.on && !V.srDead && V.restarts++ < 60) setTimeout(() => { if (V.on && V.recog === r) startSR(); }, 150);
+      if (V.sess) { V.prev = joinCont(V.prev, V.sess); V.sess = ''; }
+      if (V.on && !V.srDead && V.restarts++ < 60) setTimeout(() => {
+        if (!(V.on && V.recog === r)) return;
+        startSR(); const r2 = V.recog;
+        // iPhone sometimes refuses to start listening again without a tap: end cleanly instead of pretending to listen
+        setTimeout(() => { if (V.on && V.recog === r2 && !r2.alive) { micInfo('Stopped listening. Tap Talk to add more.'); stopVoice(); } }, 2500);
+      }, 150);
     };
     V.recog = r; r.start();
   } catch (err) {
@@ -585,12 +592,12 @@ async function stopVoice() {
     if (blob.size > 0) { clip.audioId = uid(); clip.mime = type; await DB.put('blobs', { id: clip.audioId, blob }); }
     V.rec = null; V.stream = null;
   }
-  clip.live = [V.prev, V.sess].filter(Boolean).join(' ').trim();
+  clip.live = joinCont(V.prev, V.sess);
   // put the final words in the annotation, unless the user has since edited it by hand
   if (it.note === V.written || V.written === null) it.note = joinSp(V.base, clip.live);
   if (!clip.live && !clip.audioId) it.voices = it.voices.filter(c => c !== clip);
   applySuggestions(it); await saveItem(it);
-  if (S.cur === it) { showNote(it); renderVoice(); renderFiling(); renderExtra(); renderAnnos(); if (!$('micInfo').textContent.startsWith('Live') && !$('micInfo').textContent.startsWith('Micro')) micInfo(clip.live ? '' : clip.audioId ? 'Recorded. It will be typed out when you have signal.' : 'Nothing heard. Tap Talk and try again, or type the annotation.'); }
+  if (S.cur === it) { showNote(it); renderVoice(); renderFiling(); renderExtra(); renderAnnos(); if (!/^(Live|Micro|Stopped)/.test($('micInfo').textContent)) micInfo(clip.live ? '' : clip.audioId ? 'Recorded. It will be typed out when you have signal.' : 'Nothing heard. Tap Talk and try again, or type the annotation.'); }
   if (!(S.settings.key && clip.audioId)) queueAnalyse(it);
   transcribeAll();
 }
@@ -639,7 +646,7 @@ async function openItem(it, fresh) {
     const vd = sheetVideo(); if (vd && fresh && !V.on) { vd.muted = true; vd.play().catch(() => { }); }
   });
   $('shNote').value = it.note || ''; growNote();
-  $('talkHint').textContent = (it.note || '').trim() ? '' : it.kind === 'video' ? 'Tap Talk: the video replays and what you say is written into the annotation.' : 'Tap Talk and describe what the photo shows. The boxes and fields fill in as you speak.';
+  $('talkHint').textContent = '';
   $('micLabel').textContent = it.kind === 'video' ? 'Talk over video' : (it.note || '').trim() ? 'Talk more' : 'Talk';
   $('nextLabel').innerHTML = 'Approve &amp;<br>next ' + (it.kind === 'video' ? 'video' : 'photo');
   $('shLoc').value = it.siteLoc || '';
@@ -648,7 +655,7 @@ async function openItem(it, fresh) {
   $('respList').innerHTML = (S.settings.recentResp || []).map(x => opt(x)).join('');
   migrateItem(it); $('aiInfo').textContent = it.aiPending && S.settings.aKey ? 'Waiting to analyse…' : (it.aiErr || '');
   micInfo(''); renderStamp(); renderVoice(); renderFiling(); renderExtra(); renderAnnos();
-  $('annoDetails').open = false;
+  $('annoDetails').open = false; $('editDetails').open = false; $('stampDetails').open = false;
   $('sheet').querySelector('.sheetbody').scrollTop = 0;
 }
 async function closeSheet() {
@@ -725,13 +732,37 @@ function renderExtra() {
   mark('fStatus', 'status', it.status && it.status !== 'Record'); mark('fPriority', 'priority', it.priority); mark('fDue', 'due', it.due); mark('fDueType', 'due', it.dueType);
   mark('fTitle', 'title', it.title); mark('fResp', 'resp', it.resp); mark('fLoc', 'siteLoc', it.siteLoc);
   const rv = $('shReview');
-  rv.className = 'review ' + (it.reviewed ? 'done' : 'todo');
-  rv.textContent = it.reviewAgain && !it.reviewed ? 'Updated automatically after you approved it. Check the highlighted items, then Approve again.' : it.reviewed ? 'Approved' + (it.reviewedAt ? ' ' + fmtDate(new Date(it.reviewedAt)) + ' ' + fmtTime(new Date(it.reviewedAt)) : '') + '. You can still change anything.' : 'Filled in automatically. Check the highlighted items, then tap Approve.';
-  $('shApprove').textContent = it.reviewed ? 'Done' : 'Approve';
+  rv.hidden = !(it.reviewAgain && !it.reviewed); rv.className = 'review todo';
+  rv.textContent = 'Updated after you approved it. Check, then Approve again.';
+  $('shApprove').textContent = it.reviewed ? 'Approved ✓' : 'Approve';
+  renderRecCard(it);
   $('aShow').checked = it.showAnnos !== false;
   $('aRun').hidden = !S.settings.aKey;
   if (!$('aiInfo').textContent) $('aiInfo').textContent = it.aiErr || (S.settings.aKey ? (it.aiPending ? 'Waiting to analyse…' : '') : '');
 }
+// Only what was recorded: one line per filled-in field. Editing lives under "Edit details".
+function renderRecCard(it) {
+  const d = it.due ? fmtDate(new Date(it.due + 'T12:00')) : '';
+  const rows = [
+    ['Category', (it.categories || []).join(', ')], ['Trade', (it.trades || []).join(', ')],
+    ['Programme', it.activityName ? (it.activityId ? it.activityId + ' ' : '') + it.activityName : ''], ['Safety', it.safety],
+    ['Status', it.status && it.status !== 'Record' ? it.status : ''], ['Priority', it.priority && it.priority !== 'Info' ? it.priority : ''],
+    ['Due', [d, it.dueType].filter(Boolean).join(' · ')], ['Responsible', it.resp], ['Where', it.siteLoc]
+  ].filter(r => r[1]);
+  $('recCard').innerHTML = rows.map(r => `<div><span class="k">${r[0]}</span><span class="v">${esc(r[1])}</span></div>`).join('');
+}
+// Without an AI key the app can't see the photo, so arrows start at a guess: one tap on the photo places the next one.
+function photoTap(e) {
+  const it = S.cur; if (!it || it.kind !== 'photo' || drag) return;
+  if (e.target.closest('[data-anno],[data-tip]')) return;
+  const img = $('shMedia').querySelector('img'); if (!img) return;
+  const r = img.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  const a = (it.annos || []).find(z => z.guessed && !z.tipMoved); if (!a) return;
+  a.x = x; a.y = y; a.guessed = false; a.tipMoved = true; if (!a.boxMoved) { const others = it.annos.filter(z => z !== a); layoutBoxes([...others.map(z => ({ ...z, boxMoved: true })), a]); }
+  it.annosEdited = true; renderAnnos(); updateTapHint(); queueSave();
+}
+function updateTapHint() { const it = S.cur; $('tapHint').hidden = !(it && it.kind === 'photo' && it.showAnnos !== false && (it.annos || []).some(z => z.guessed && !z.tipMoved)); }
 let liveT, aiTypeT;
 function liveSuggest() { clearTimeout(liveT); liveT = setTimeout(() => { const it = S.cur; if (!it) return; applySuggestions(it); renderFiling(); renderExtra(); renderAnnos(); }, 400); }
 let saveT;
@@ -1294,6 +1325,7 @@ function bind() {
   $('aShow').onchange = e => { if (!S.cur) return; S.cur.showAnnos = e.target.checked; renderAnnos(); queueSave(); };
   $('aAdd').onclick = addAnno;
   $('aRun').onclick = () => { const it = S.cur; if (!it) return; if (!navigator.onLine) { toast('No signal. It will analyse when you are back online.'); } it.aiDone = false; it.aiFails = 0; it.aiPending = true; aiQ.add(it.id); runAIQueue(it.id); };
+  $('annoWrap').addEventListener('click', photoTap);
   const lay = $('annoLayer');
   lay.addEventListener('pointerdown', annoPointerDown); lay.addEventListener('pointermove', annoPointerMove);
   lay.addEventListener('pointerup', annoPointerUp); lay.addEventListener('pointercancel', annoPointerUp);

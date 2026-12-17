@@ -31,7 +31,7 @@ window.SR_DEFAULTS = {
     'Windows / glazing: window, windows, glazing, glass, glazed, shopfront, balustrade glass, frame, glazier, glaziers, window frame, window frames, glass panel',
     'Framing / drywall: stud, studs, framing, partition, plasterboard, drywall, bulkhead, ceiling grid, ceiling, fire rated wall, track, plasterer, plasterers, drywaller, drywall installer, carpenter, chippy, partitions, riser wall',
     'Joinery: joinery, cabinet, cabinets, vanity, benchtop, kitchen, shelving, millwork, joiner, joiners, cabinet maker',
-    'Doors / hardware: door, doors, door frame, hardware, lock, closer, hinge, roller door',
+    'Doors / hardware: door, doors, door frame, hardware, lock, closer, hinge, roller door, door handle, handle, lever, latch, door stop, door closer',
     'Floor finishes / tiling: tile, tiles, tiling, carpet, vinyl, floor finish, grout, timber floor, epoxy, polished concrete, skirting, tiler, tilers, floor tiles, wall tiles',
     'Painting: paint, painting, painted, coating, primer, touch up, patch, painter, painters, touch ups, touch-ups',
     'Hydraulics / plumbing: plumbing, plumber, hydraulic, hydraulics, pipe, pipework, drain, sewer, floor waste, gas, hot water, fixture, toilet, basin, plumbers, plumbing contractor',
@@ -77,7 +77,7 @@ window.SR_DEFAULTS = {
     { id: 'A7010', name: 'Fit-off and finishes Level 1', trade: 'Painting' }
   ],
   // Version of these default lists. When it goes up, new keywords are merged into the lists saved on the phone.
-  listsVersion: 2,
+  listsVersion: 3,
   kwRemoved: { categories: { 'Variation / claim': ['backcharge', 'back charge', 'claim'], 'Environmental': ['waste', 'skip', 'bin'], 'Cost control': ['hours'] }, trades: { 'Hydraulics / plumbing': ['water'] } },
   priorities: ['Info', 'Low', 'Medium', 'High', 'Critical']
 };

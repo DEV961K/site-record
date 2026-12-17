@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="app.css?v=1.2.0">
+<link rel="stylesheet" href="app.css?v=1.3.0">
 </head>
 <body>
 <header id="top">
@@ -201,21 +201,23 @@
     <button id="shShare" class="btn ghost">Share</button>
   </div>
   <div class="sheetbody">
-    <div id="shReview" class="review"></div>
     <div id="annoWrap" class="annowrap">
       <div id="shMedia" class="media"></div>
       <svg id="annoSvg" class="annosvg" aria-hidden="true"></svg>
       <div id="annoLayer" class="annolayer"></div>
     </div>
+    <p id="tapHint" class="taphint" hidden>Tap the photo where the arrow should point.</p>
     <p id="talkHint" class="talkhint"></p>
-    <label class="field annofield"><span>Annotation <span class="muted small">(spoken or typed, fills in everything below)</span></span>
-      <textarea id="shNote" rows="3" placeholder="Tap Talk and speak, or type here. E.g. Crack in slab at grid C4 level 3, concreter to rectify by Friday."></textarea></label>
+    <textarea id="shNote" class="annonote" rows="2" aria-label="Annotation" placeholder="Tap Talk and speak, or type here"></textarea>
     <div id="micInfo" class="micinfo" hidden></div>
     <p id="aiInfo" class="muted small"></p>
-    <label class="field" id="fTitle"><span>Summary</span><input id="shTitle" autocomplete="off"></label>
+    <div id="shReview" class="review" hidden></div>
+    <div id="recCard" class="reccard"></div>
 
+    <details class="adv" id="editDetails"><summary>Edit details</summary>
+    <label class="field" id="fTitle"><span>Summary</span><input id="shTitle" autocomplete="off"></label>
     <div class="sugg">
-      <div class="sughead"><b>Filing</b><span class="muted small">Orange outline means filled in automatically, not yet approved. Tap to add or remove.</span></div>
+      <div class="sughead"><b>Filing</b><span class="muted small">Tap to add or remove.</span></div>
       <div class="sg"><span class="sgl">Category</span><div id="sgCategory" class="chips"></div></div>
       <div class="sg"><span class="sgl">Trade</span><div id="sgTrade" class="chips"></div></div>
       <div class="sg"><span class="sgl">Programme</span><div id="sgActivity" class="chips"></div></div>
@@ -235,7 +237,7 @@
       <label class="field"><span>Project</span><select id="shProject"></select></label>
     </div>
 
-    <details class="adv" id="annoDetails"><summary>Edit boxes on photo</summary>
+    <details class="adv" id="annoDetails"><summary>Boxes on photo</summary>
       <div id="annoTools" class="row gap wrap annotools">
         <label class="check"><input id="aShow" type="checkbox" checked> Show on photo</label>
         <button id="aAdd" class="btn small">Add box</button>
@@ -246,9 +248,12 @@
     <details class="adv" id="voiceDetails" hidden><summary>Audio recordings (<span id="voiceCount">0</span>)</summary>
       <div id="audioBox"></div>
     </details>
-    <div id="shStamp" class="stamp"></div>
-    <p class="muted small">File name in export: <span id="shFile"></span></p>
     <div class="row gap"><button id="shDelete" class="btn danger">Delete</button></div>
+    </details>
+    <details class="adv" id="stampDetails"><summary>Date, GPS and weather</summary>
+      <div id="shStamp" class="stamp"></div>
+      <p class="muted small">File name in export: <span id="shFile"></span></p>
+    </details>
   </div>
   <div class="sheetbar">
     <button id="micBtn" class="mic" aria-label="Talk: record the annotation by voice">
@@ -270,9 +275,9 @@
 </div>
 <div id="toast" class="toast" hidden></div>
 
-<script>window.SR_BUILD = '1.2.0';</script>
-<script src="data.js?v=1.2.0"></script>
-<script src="ai.js?v=1.2.0"></script>
-<script src="app.js?v=1.2.0"></script>
+<script>window.SR_BUILD = '1.3.0';</script>
+<script src="data.js?v=1.3.0"></script>
+<script src="ai.js?v=1.3.0"></script>
+<script src="app.js?v=1.3.0"></script>
 </body>
 </html>
