@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Site Record</title>
+<meta name="description" content="Site photo and video record with time, GPS, address, weather, voice notes, filing suggestions and Excel export.">
+<meta name="theme-color" content="#13243a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Site Record">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="top">
+  <button id="projBtn" class="proj" aria-label="Choose project"><span id="projName">No project</span><span class="caret">▾</span></button>
+  <div class="status">
+    <span id="gpsChip" class="chip" title="GPS">GPS …</span>
+    <span id="wxChip" class="chip" title="Weather">—</span>
+    <span id="netChip" class="chip off" hidden>Offline</span>
+  </div>
+</header>
+
+<main>
+  <!-- CAPTURE -->
+  <section id="v-capture" class="view active">
+    <div class="capgrid">
+      <label class="bigbtn photo" for="inPhoto">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12.5" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        <span>Photo</span>
+      </label>
+      <label class="bigbtn video" for="inVideo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 10l5-3v10l-5-3z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        <span>Video</span>
+      </label>
+    </div>
+    <input id="inPhoto" type="file" accept="image/*" capture="environment" hidden>
+    <input id="inVideo" type="file" accept="video/*" capture="environment" hidden>
+    <input id="inLib" type="file" accept="image/*,video/*" multiple hidden>
+    <div class="row gap">
+      <label for="inLib" class="btn ghost wide">Add from camera roll</label>
+    </div>
+    <div class="row gap">
+      <label class="field grow"><span>Where on site (optional, applies to next captures)</span>
+        <input id="siteLoc" list="siteLocList" placeholder="e.g. Level 3, Grid C4, Unit 302" autocomplete="off"></label>
+      <datalist id="siteLocList"></datalist>
+    </div>
+    <div class="today">
+      <div class="todayhead"><h2>Today</h2><span id="todayCount" class="muted"></span></div>
+      <div id="todayList" class="thumbs"></div>
+    </div>
+    <p id="installHint" class="hint" hidden>Tip: in Safari tap Share, then <b>Add to Home Screen</b>. It then opens full screen, works offline and keeps its data.</p>
+  </section>
+
+  <!-- RECORDS -->
+  <section id="v-records" class="view">
+    <div class="filters">
+      <input id="fSearch" type="search" placeholder="Search notes, trade, activity, address">
+      <div class="row gap wrap">
+        <select id="fProject" aria-label="Project"></select>
+        <select id="fCategory" aria-label="Category"></select>
+        <select id="fTrade" aria-label="Trade"></select>
+        <select id="fFlag" aria-label="Show">
+          <option value="">All records</option>
+          <option value="unfiled">Needs filing</option>
+          <option value="notext">No note yet</option>
+          <option value="open">Open items</option>
+          <option value="notexported">Not yet exported</option>
+        </select>
+      </div>
+    </div>
+    <div id="recList"></div>
+  </section>
+
+  <!-- EXPORT -->
+  <section id="v-export" class="view">
+    <h2>Export to Excel</h2>
+    <p class="muted">One row per photo or video. The zip holds the Excel file plus the photos, videos and voice notes in folders, with names that match the Excel rows.</p>
+    <div class="form">
+      <label class="field"><span>Project</span><select id="xProject"></select></label>
+      <div class="row gap">
+        <label class="field grow"><span>From</span><input id="xFrom" type="date"></label>
+        <label class="field grow"><span>To</span><input id="xTo" type="date"></label>
+      </div>
+      <div class="row gap wrap presets">
+        <button class="btn small" data-range="today">Today</button>
+        <button class="btn small" data-range="week">Last 7 days</button>
+        <button class="btn small" data-range="month">This month</button>
+        <button class="btn small" data-range="all">All</button>
+      </div>
+      <label class="field"><span>Only</span>
+        <select id="xOnly"><option value="">Everything in range</option><option value="notexported">Not yet exported</option><option value="safety">Safety only</option><option value="quality">Quality / defects only</option><option value="claims">Variations, claims and delays</option></select></label>
+      <label class="field"><span>Folders in the zip</span>
+        <select id="xFolders">
+          <option value="category/trade">Category / Trade</option>
+          <option value="trade/category">Trade / Category</option>
+          <option value="activity">Programme activity</option>
+          <option value="date">Date</option>
+          <option value="flat">One folder</option>
+        </select></label>
+      <label class="check"><input id="xStamp" type="checkbox" checked> Burn date, time, location and weather onto photos</label>
+      <label class="check"><input id="xOrig" type="checkbox" checked> Also include untouched originals (keeps camera metadata)</label>
+      <label class="check"><input id="xVideo" type="checkbox" checked> Include videos</label>
+      <label class="check"><input id="xAudio" type="checkbox" checked> Include voice note audio</label>
+      <label class="check"><input id="xThumbs" type="checkbox" checked> Thumbnail picture in each Excel row</label>
+      <p id="xSummary" class="summary"></p>
+      <div class="row gap wrap">
+        <button id="xZip" class="btn primary grow">Excel + media (.zip)</button>
+        <button id="xXlsx" class="btn grow">Excel only (.xlsx)</button>
+      </div>
+      <div id="xProgress" class="progress" hidden><div></div><span></span></div>
+      <div id="xResult" class="result" hidden></div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="v-settings" class="view">
+    <h2>Projects</h2>
+    <div id="projList"></div>
+    <button id="addProj" class="btn">Add project</button>
+
+    <h2>Programme activities <span class="muted small" id="progFor"></span></h2>
+    <p class="muted">Load your programme as an Excel (.xlsx) or CSV export from MS Project, P6 or similar. Columns are found automatically (ID, activity or task name, start, finish, and trade if you have one). Activities on the programme for the day of the photo are ranked first.</p>
+    <div class="row gap wrap">
+      <label class="btn" for="inProg">Load programme file</label>
+      <button id="editProg" class="btn ghost">Edit as text</button>
+      <button id="clearProg" class="btn ghost">Clear</button>
+    </div>
+    <input id="inProg" type="file" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden>
+    <p id="progInfo" class="muted small"></p>
+
+    <h2>Filing lists</h2>
+    <p class="muted">One per line, as <i>Name: keyword, keyword</i>. Keywords drive the automatic suggestions from your voice note and text.</p>
+    <div class="row gap wrap">
+      <button class="btn" data-list="trades">Trades</button>
+      <button class="btn" data-list="categories">Categories</button>
+      <button class="btn" data-list="safety">Safety topics</button>
+      <label class="btn ghost" for="inTrades">Load trade list file</label>
+      <input id="inTrades" type="file" accept=".xlsx,.csv,.txt" hidden>
+    </div>
+
+    <h2>Voice notes</h2>
+    <label class="field"><span>Your name (goes in the "Recorded by" column)</span><input id="sName" autocomplete="name"></label>
+    <label class="check"><input id="sLive" type="checkbox" checked> Live transcript with Apple speech recognition (when the phone allows it)</label>
+    <label class="check"><input id="sKeepAudio" type="checkbox" checked> Keep the audio recording of each voice note</label>
+    <label class="check"><input id="sAutoMic" type="checkbox"> Start a voice note straight after each photo or video</label>
+    <details class="adv">
+      <summary>Higher accuracy transcription (optional)</summary>
+      <p class="muted">Paste an OpenAI API key and voice notes are transcribed by OpenAI's speech model when you have signal, including ones recorded offline. The key stays on this phone and audio goes only to OpenAI. Costs are fractions of a cent per note.</p>
+      <label class="field"><span>OpenAI API key</span><input id="sKey" type="password" autocomplete="off" placeholder="sk-…"></label>
+      <label class="field"><span>Model</span><input id="sModel" value="gpt-4o-mini-transcribe"></label>
+      <label class="field"><span>Words to help it (trade terms, names, places)</span><input id="sPrompt" placeholder="e.g. reo, formply, Probuild, Level 3 podium"></label>
+    </details>
+
+    <h2>Data on this phone</h2>
+    <p id="storageInfo" class="muted"></p>
+    <div class="row gap wrap">
+      <button id="backupBtn" class="btn">Back up everything (.zip)</button>
+      <label class="btn ghost" for="inRestore">Restore from backup</label>
+      <input id="inRestore" type="file" accept=".zip,application/zip" hidden>
+      <button id="enrichBtn" class="btn ghost">Fill in missing address and weather</button>
+    </div>
+    <p class="muted small">Version <span id="ver"></span></p>
+  </section>
+</main>
+
+<nav id="tabs">
+  <button data-view="capture" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 4h6l1.5 2H20v13H4V6h3.5z" fill="none" stroke="currentColor" stroke-width="2"/></svg>Capture</button>
+  <button data-view="records"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" fill="none"/></svg>Records<span id="badge" class="badge" hidden></span></button>
+  <button data-view="export"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 19h16" stroke="currentColor" stroke-width="2" fill="none"/></svg>Export</button>
+  <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2m10-10 2-2" stroke="currentColor" stroke-width="2"/></svg>Settings</button>
+</nav>
+
+<!-- ITEM EDITOR -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheethead">
+    <button id="shClose" class="btn ghost">Done</button>
+    <b id="shRef"></b>
+    <button id="shShare" class="btn ghost">Share</button>
+  </div>
+  <div class="sheetbody">
+    <div id="shMedia" class="media"></div>
+    <div id="shStamp" class="stamp"></div>
+
+    <div class="voice">
+      <button id="micBtn" class="mic" aria-label="Record voice note">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+        <span id="micLabel">Voice note</span>
+      </button>
+      <div id="micInfo" class="muted small"></div>
+      <div id="audioBox"></div>
+    </div>
+
+    <label class="field"><span>Note</span>
+      <textarea id="shNote" rows="4" placeholder="Speak with the button above, or tap here and use the keyboard microphone"></textarea></label>
+
+    <div class="sugg">
+      <div class="sughead"><b>Filing</b><span class="muted small">Suggestions update as you talk or type. Tap to choose.</span></div>
+      <div class="sg"><span class="sgl">Category</span><div id="sgCategory" class="chips"></div></div>
+      <div class="sg"><span class="sgl">Trade</span><div id="sgTrade" class="chips"></div></div>
+      <div class="sg"><span class="sgl">Programme</span><div id="sgActivity" class="chips"></div></div>
+      <div class="sg" id="sgSafetyRow"><span class="sgl">Safety</span><div id="sgSafety" class="chips"></div></div>
+    </div>
+
+    <div class="grid2">
+      <label class="field"><span>Category</span><select id="shCategory"></select></label>
+      <label class="field"><span>Trade</span><select id="shTrade"></select></label>
+      <label class="field full"><span>Programme activity</span><select id="shActivity"></select></label>
+      <label class="field"><span>Safety topic</span><select id="shSafety"></select></label>
+      <label class="field"><span>Priority</span><select id="shPriority"></select></label>
+      <label class="field"><span>Where on site</span><input id="shLoc" list="siteLocList" autocomplete="off"></label>
+      <label class="field"><span>Status</span><select id="shStatus"><option>Record</option><option>Open</option><option>Closed</option></select></label>
+      <label class="field"><span>Project</span><select id="shProject"></select></label>
+      <label class="field"><span>Responsible party</span><input id="shResp" list="respList" autocomplete="off" placeholder="e.g. subcontractor"></label>
+      <datalist id="respList"></datalist>
+    </div>
+    <p class="muted small">File name in export: <span id="shFile"></span></p>
+    <div class="row gap wrap">
+      <button id="shNext" class="btn primary grow">Save and take another</button>
+      <button id="shDelete" class="btn danger">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- generic dialog -->
+<div id="dlg" class="dlg" hidden>
+  <div class="dlgbox">
+    <h3 id="dlgTitle"></h3>
+    <div id="dlgBody"></div>
+    <div class="row gap end" id="dlgBtns"></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
