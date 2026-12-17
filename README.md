@@ -11,6 +11,12 @@ A site photo and video log for iPhone (works on Android and desktop too). Instal
 - Filing: category (quality, safety, progress, variation, delay and others), trade, programme activity and safety topic, suggested automatically from what you say or type
 - Where on site, priority, status (record, open, closed) and responsible party
 
+## Automatic annotation and review
+
+- Each topic in your voice note becomes a numbered text box with an arrow on the photo. Drag a box or its yellow dot to adjust. Boxes and arrows are drawn onto the exported photo.
+- Category and trade (several of each), programme activity, safety topic, status (Record, Open, Ready for inspection, Closed), priority, due date and what it is due for, responsible party and a one-line summary are all filled in automatically. Orange outlines mark suggestions; tap Approve when they look right. Records shows everything still to review, with "Approve all".
+- Free mode works offline from your words. With an Anthropic API key (Settings), Claude looks at each photo with your note, points each arrow at the right spot and fills in every field (about 5 to 10 cents per photo).
+
 ## Export
 
 Export gives a zip with an Excel file (one row per photo or video, one column per data point, with a thumbnail) and the photos, videos and voice notes in folders by category and trade (or trade, activity, date). Photos get the date, time, address, GPS and weather burnt in, and the untouched originals are included too.
@@ -27,4 +33,4 @@ Export gives a zip with an Excel file (one row per photo or video, one column pe
 - Address and weather need signal. Records captured offline are filled in automatically when signal returns.
 - Live transcription uses Apple's speech recognition where iOS allows it. For better accuracy (and transcription of notes recorded offline), add an OpenAI API key in Settings.
 
-Third-party libraries in `vendor/`: ExcelJS (MIT) and JSZip (MIT).
+Third-party libraries in `vendor/`: ExcelJS (MIT), JSZip (MIT) and the Anthropic TypeScript SDK (MIT).

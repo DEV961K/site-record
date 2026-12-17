@@ -66,13 +66,17 @@
         <select id="fTrade" aria-label="Trade"></select>
         <select id="fFlag" aria-label="Show">
           <option value="">All records</option>
+          <option value="review">To review</option>
           <option value="unfiled">Needs filing</option>
+          <option value="due">Has a due date</option>
           <option value="notext">No note yet</option>
           <option value="open">Open items</option>
+          <option value="ready">Ready for inspection</option>
           <option value="notexported">Not yet exported</option>
         </select>
       </div>
     </div>
+    <div id="bulkBar" class="row gap" hidden><button id="bulkApprove" class="btn primary grow"></button></div>
     <div id="recList"></div>
   </section>
 
@@ -93,7 +97,7 @@
         <button class="btn small" data-range="all">All</button>
       </div>
       <label class="field"><span>Only</span>
-        <select id="xOnly"><option value="">Everything in range</option><option value="notexported">Not yet exported</option><option value="safety">Safety only</option><option value="quality">Quality / defects only</option><option value="claims">Variations, claims and delays</option></select></label>
+        <select id="xOnly"><option value="">Everything in range</option><option value="notexported">Not yet exported</option><option value="safety">Safety only</option><option value="quality">Quality / defects only</option><option value="claims">Variations, claims and delays</option><option value="open">Open and ready for inspection</option><option value="reviewed">Approved only</option></select></label>
       <label class="field"><span>Folders in the zip</span>
         <select id="xFolders">
           <option value="category/trade">Category / Trade</option>
@@ -102,6 +106,7 @@
           <option value="date">Date</option>
           <option value="flat">One folder</option>
         </select></label>
+      <label class="check"><input id="xAnnos" type="checkbox" checked> Draw annotation boxes and arrows on photos</label>
       <label class="check"><input id="xStamp" type="checkbox" checked> Burn date, time, location and weather onto photos</label>
       <label class="check"><input id="xOrig" type="checkbox" checked> Also include untouched originals (keeps camera metadata)</label>
       <label class="check"><input id="xVideo" type="checkbox" checked> Include videos</label>
@@ -143,6 +148,19 @@
       <input id="inTrades" type="file" accept=".xlsx,.csv,.txt" hidden>
     </div>
 
+    <h2>Automatic annotation (AI)</h2>
+    <p class="muted">Without a key the app still fills everything in from your words and adds a text box per topic, but the arrows start in a default spot for you to drag. With an Anthropic API key, Claude looks at each photo with your note, points each arrow at the right spot and fills in every field. About 5 to 10 cents per photo, charged by Anthropic to your API account. Photos and notes are sent only to Anthropic for this.</p>
+    <label class="field"><span>Anthropic API key</span><input id="sAKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+    <label class="check"><input id="sAutoAI" type="checkbox" checked> Analyse each photo automatically</label>
+    <details class="adv"><summary>AI model</summary>
+      <label class="field"><span>Model</span><input id="sAModel" value="claude-opus-5-5"></label>
+      <p class="muted small">claude-opus-5-5 is the most accurate. claude-sonnet-5-5 costs about half as much.</p>
+    </details>
+
+    <h2>Default due dates</h2>
+    <p class="muted">Used when your note doesn't give a date. Days after the photo; leave blank for no default.</p>
+    <div id="dueDays" class="grid2"></div>
+
     <h2>Voice notes</h2>
     <label class="field"><span>Your name (goes in the "Recorded by" column)</span><input id="sName" autocomplete="name"></label>
     <label class="check"><input id="sLive" type="checkbox" checked> Live transcript with Apple speech recognition (when the phone allows it)</label>
@@ -183,7 +201,19 @@
     <button id="shShare" class="btn ghost">Share</button>
   </div>
   <div class="sheetbody">
-    <div id="shMedia" class="media"></div>
+    <div id="shReview" class="review"></div>
+    <div id="annoWrap" class="annowrap">
+      <div id="shMedia" class="media"></div>
+      <svg id="annoSvg" class="annosvg" aria-hidden="true"></svg>
+      <div id="annoLayer" class="annolayer"></div>
+    </div>
+    <div id="annoTools" class="row gap wrap annotools">
+      <label class="check"><input id="aShow" type="checkbox" checked> Annotations on photo</label>
+      <button id="aAdd" class="btn small">Add box</button>
+      <button id="aRun" class="btn small">Re-analyse</button>
+    </div>
+    <p id="aiInfo" class="muted small"></p>
+    <div id="annoList"></div>
     <div id="shStamp" class="stamp"></div>
 
     <div class="voice">
@@ -196,10 +226,11 @@
     </div>
 
     <label class="field"><span>Note</span>
-      <textarea id="shNote" rows="4" placeholder="Speak with the button above, or tap here and use the keyboard microphone"></textarea></label>
+      <textarea id="shNote" rows="3" placeholder="Speak with the button above, or tap here and use the keyboard microphone"></textarea></label>
+    <label class="field" id="fTitle"><span>Summary</span><input id="shTitle" autocomplete="off"></label>
 
     <div class="sugg">
-      <div class="sughead"><b>Filing</b><span class="muted small">Suggestions update as you talk or type. Tap to choose.</span></div>
+      <div class="sughead"><b>Filing</b><span class="muted small">Filled in from your note. Tap to add or remove. Orange outline means suggested, not yet approved.</span></div>
       <div class="sg"><span class="sgl">Category</span><div id="sgCategory" class="chips"></div></div>
       <div class="sg"><span class="sgl">Trade</span><div id="sgTrade" class="chips"></div></div>
       <div class="sg"><span class="sgl">Programme</span><div id="sgActivity" class="chips"></div></div>
@@ -207,22 +238,23 @@
     </div>
 
     <div class="grid2">
-      <label class="field"><span>Category</span><select id="shCategory"></select></label>
-      <label class="field"><span>Trade</span><select id="shTrade"></select></label>
-      <label class="field full"><span>Programme activity</span><select id="shActivity"></select></label>
-      <label class="field"><span>Safety topic</span><select id="shSafety"></select></label>
-      <label class="field"><span>Priority</span><select id="shPriority"></select></label>
-      <label class="field"><span>Where on site</span><input id="shLoc" list="siteLocList" autocomplete="off"></label>
-      <label class="field"><span>Status</span><select id="shStatus"><option>Record</option><option>Open</option><option>Closed</option></select></label>
-      <label class="field"><span>Project</span><select id="shProject"></select></label>
-      <label class="field"><span>Responsible party</span><input id="shResp" list="respList" autocomplete="off" placeholder="e.g. subcontractor"></label>
+      <label class="field" id="fStatus"><span>Status</span><select id="shStatus"></select></label>
+      <label class="field" id="fPriority"><span>Priority</span><select id="shPriority"></select></label>
+      <label class="field" id="fDue"><span>Due date</span><input id="shDue" type="date"></label>
+      <label class="field" id="fDueType"><span>Due for</span><select id="shDueType"></select></label>
+      <label class="field full" id="fActivity"><span>Programme activity</span><select id="shActivity"></select></label>
+      <label class="field" id="fSafety"><span>Safety topic</span><select id="shSafety"></select></label>
+      <label class="field" id="fResp"><span>Responsible party</span><input id="shResp" list="respList" autocomplete="off" placeholder="e.g. subcontractor"></label>
       <datalist id="respList"></datalist>
+      <label class="field" id="fLoc"><span>Where on site</span><input id="shLoc" list="siteLocList" autocomplete="off"></label>
+      <label class="field"><span>Project</span><select id="shProject"></select></label>
     </div>
     <p class="muted small">File name in export: <span id="shFile"></span></p>
     <div class="row gap wrap">
-      <button id="shNext" class="btn primary grow">Save and take another</button>
-      <button id="shDelete" class="btn danger">Delete</button>
+      <button id="shApprove" class="btn primary grow">Approve</button>
+      <button id="shNext" class="btn grow">Approve and take another</button>
     </div>
+    <div class="row gap"><button id="shDelete" class="btn danger">Delete</button></div>
   </div>
 </div>
 
@@ -237,6 +269,7 @@
 <div id="toast" class="toast" hidden></div>
 
 <script src="data.js"></script>
+<script src="ai.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

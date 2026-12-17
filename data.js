@@ -4,7 +4,7 @@ window.SR_DEFAULTS = {
   categories: [
     'Progress: progress, complete, completed, completion, poured, installed, started, commenced, finished, underway, stage, milestone, handover',
     'Quality / defect: defect, crack, cracked, chipped, damaged, uneven, out of level, out of plumb, rework, non-conformance, ncr, poor, wrong, incorrect, missing, leak, leaking, stain, honeycomb, spalling, gap, misaligned, rectify, rectification, snag, punch list, finish quality',
-    'Safety: hazard, unsafe, safety, near miss, incident, injury, ppe, harness, barricade, edge protection, exclusion zone, trip, fall, swms, non-compliant, risk',
+    'Safety: hazard, unsafe, safety, make safe, near miss, missing handrail, no handrail, incident, injury, ppe, harness, barricade, edge protection, exclusion zone, trip, fall, swms, non-compliant, risk',
     'Inspection / hold point: inspection, inspected, hold point, itp, sign off, signed off, certifier, engineer, pre-pour, prepour, witness, approval, test, tested, pressure test, survey',
     'Variation / claim: variation, extra, additional, instruction, site instruction, latent, unforeseen, scope change, not in scope, client request, rfi, claim, backcharge, back charge, dayworks, day works',
     'Delay / EOT: delay, delayed, wet weather, rain, stood down, stand down, waiting, access denied, no access, late, extension of time, eot, disruption, held up, standby',
@@ -16,7 +16,7 @@ window.SR_DEFAULTS = {
   ],
   trades: [
     'Preliminaries / site establishment: site shed, amenities, hoarding, fence, fencing, site establishment, signage, temporary power, temporary services, site office',
-    'Demolition: demolition, demo, strip out, strip-out, asbestos removal, make safe, cut out, saw cut',
+    'Demolition: demolition, demo, strip out, strip-out, asbestos removal, cut out, saw cut',
     'Excavation / earthworks: excavation, excavate, earthworks, bulk excavation, detailed excavation, trench, backfill, compaction, fill, spoil, rock, batter',
     'Piling / shoring: piling, pile, piles, shoring, anchor, soldier pile, secant, cfa, bored pier, pier, retention, capping beam',
     'Civil / drainage: stormwater, drainage, pit, pits, kerb, road, pavement, asphalt, subsoil, civil, sewer, detention tank, osd',
@@ -46,7 +46,7 @@ window.SR_DEFAULTS = {
   ],
   safety: [
     'Working at heights: height, heights, fall, harness, ladder, edge, roof edge, void, open edge, ewp, scissor lift, boom lift',
-    'Edge protection / voids / penetrations: edge protection, handrail, guardrail, penetration, penetrations, void cover, mesh cover, unprotected edge',
+    'Edge protection / voids / penetrations: edge protection, handrail, missing handrail, handrail missing, no handrail, guardrail, penetration, penetrations, void cover, mesh cover, unprotected edge',
     'Scaffolding: scaffold, scaffolding, scaff tag, toe board, missing plank',
     'Excavation / trenching: excavation, trench, collapse, batter, shoring, open hole, pit',
     'Electrical safety: electrical, lead, leads, rcd, tag, test and tag, exposed wire, live, power cord',

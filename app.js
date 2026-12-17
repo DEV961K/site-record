@@ -3,7 +3,7 @@
    voice notes, filing suggestions and Excel export. All data stays on the device
    (IndexedDB). Network is only used for address lookup (OpenStreetMap Nominatim),
    weather (Open-Meteo) and, if the user adds a key, OpenAI transcription. */
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -44,7 +44,8 @@ const DB = {
 const getBlob = async id => id ? (await DB.get('blobs', id))?.blob || null : null;
 
 const S = { settings: {}, projects: [], lists: {}, items: [], pos: null, posErr: null, wx: null, cur: null, lastAuto: null };
-const DEF_SETTINGS = { name: '', live: true, keepAudio: true, autoMic: false, key: '', model: 'gpt-4o-mini-transcribe', prompt: '', siteLoc: '', projectId: null, autoProject: true, recentLocs: [], recentResp: [], firstRun: true };
+const DEF_SETTINGS = { name: '', live: true, keepAudio: true, autoMic: false, key: '', model: 'gpt-4o-mini-transcribe', prompt: '', siteLoc: '', projectId: null, autoProject: true, recentLocs: [], recentResp: [], firstRun: true, aKey: '', aModel: 'claude-opus-5-5', autoAI: true,
+  dueDays: { 'Make safe': 0, 'Rectify defect': 7, 'Complete works': '', 'Submit notice': '', 'Submit claim': '', 'Respond to RFI': '', 'Inspection': '', 'Other': '' } };
 
 function parseList(lines) {
   return lines.map(l => {
@@ -75,6 +76,8 @@ async function load() {
     await saveProjects(); await saveSettings();
   }
   S.items = (await DB.all('items')).sort((a, b) => b.takenAt.localeCompare(a.takenAt));
+  S.items.forEach(migrateItem);
+  S.settings.dueDays = Object.assign({}, DEF_SETTINGS.dueDays, S.settings.dueDays || {});
 }
 
 /* ---------------- UI helpers ---------------- */
@@ -304,7 +307,8 @@ async function createItem(file, source) {
     createdAt: new Date(now).toISOString(), takenAt: null, timeSource: '', tzName: '', lat: null, lon: null, acc: null, alt: null, gpsSource: '',
     address: '', suburb: '', weather: null, note: '', voices: [], category: '', trade: '', activityId: '', activityName: '', safety: '',
     priority: '', status: 'Record', resp: '', siteLoc: S.settings.siteLoc || '', manual: {}, auto: {}, recordedBy: S.settings.name || '',
-    exported: null, mediaId: uid(), thumb: '', source
+    exported: null, mediaId: uid(), thumb: '', source,
+    categories: [], trades: [], annos: [], showAnnos: true, reviewed: false, due: '', dueType: '', title: ''
   };
   let exif = null;
   if (!isVid && /jpe?g/i.test(it.mime)) exif = await readExif(file).catch(() => null);
@@ -395,22 +399,41 @@ function recentValues(it, field) {
   for (const x of S.items) { if (x === it || x.projectId !== it.projectId || !x[field]) continue; if (!seen.has(x[field])) { seen.add(x[field]); out.push(x[field]); } if (out.length >= 3) break; }
   return out;
 }
+function syncPrimary(it) { it.category = (it.categories || [])[0] || ''; it.trade = (it.trades || [])[0] || ''; }
+function migrateItem(it) {
+  if (!Array.isArray(it.categories)) it.categories = it.category ? [it.category] : [];
+  if (!Array.isArray(it.trades)) it.trades = it.trade ? [it.trade] : [];
+  if (!Array.isArray(it.annos)) it.annos = [];
+  if (it.showAnnos == null) it.showAnnos = true;
+  if (it.reviewed == null) it.reviewed = false;
+  it.due = it.due || ''; it.dueType = it.dueType || ''; it.title = it.title || '';
+  it.manual = it.manual || {}; it.auto = it.auto || {};
+  if (it.manual.category) it.manual.categories = true; if (it.manual.trade) it.manual.trades = true;
+  syncPrimary(it);
+}
 function applySuggestions(it) {
-  const sg = suggestionsFor(it); it.manual = it.manual || {}; it.auto = it.auto || {};
-  const setAuto = (field, v) => { if (it.manual[field]) return; if (v) { it[field] = v; it.auto[field] = true; } else if (it.auto[field]) { it[field] = ''; it.auto[field] = false; } };
-  setAuto('category', sg.cat[0]?.score >= 1 ? sg.cat[0].name : '');
-  setAuto('trade', sg.trd[0]?.score >= 1 ? sg.trd[0].name : '');
-  const safetyish = /safety/i.test(it.category) || (sg.saf[0]?.score >= 2);
-  setAuto('safety', safetyish && sg.saf[0] ? sg.saf[0].name : '');
-  if (!it.manual.activity) {
+  migrateItem(it);
+  const sg = suggestionsFor(it);
+  // once the AI has filed this exact text, keep its answer
+  if (it.aiDone && it.aiHash === textHash(it)) { syncPrimary(it); return sg; }
+  const m = it.manual, a = it.auto;
+  // one topic per sentence: each sentence adds its best category and trade
+  const perSentence = list => { const out = []; for (const snt of sentenceSplit([transcriptOf(it), it.note].join('. '))) { const n = norm(snt); let sc = scoreList(list, n); if (list === S.lists.categories) { const sf = scoreList(S.lists.safety, n, false)[0]; const safeCat = list.find(c => /safety/i.test(c.name)); if (sf && safeCat && (sf.score >= 2 || /\b(unsafe|hazard|danger|make safe)/.test(n))) { const e = sc.find(c => c.name === safeCat.name); if (e) e.score += sf.score; else sc.push({ name: safeCat.name, score: sf.score }); sc.sort((x, y) => y.score - x.score); } } if (sc[0] && !out.includes(sc[0].name)) out.push(sc[0].name); } return out; };
+  const pickMulti = (arr, list) => { const out = perSentence(list); for (const x of arr) if (!out.includes(x.name) && (out.length === 0 ? x.score >= 1 : x.score >= 3)) out.push(x.name); return out.slice(0, 4); };
+  if (!m.categories) { it.categories = pickMulti(sg.cat, S.lists.categories); a.categories = true; }
+  if (!m.trades) { it.trades = pickMulti(sg.trd, S.lists.trades); a.trades = true; }
+  if (!m.safety) { const safetyish = it.categories.some(c => /safety/i.test(c)) || sg.saf[0]?.score >= 2; it.safety = safetyish && sg.saf[0] ? sg.saf[0].name : ''; a.safety = true; }
+  if (!m.activity) {
     const top = sg.act[0];
-    if (top && top.score >= 2) { it.activityId = top.a.id; it.activityName = top.a.name; it.auto.activity = true; }
-    else if (it.auto.activity) { it.activityId = ''; it.activityName = ''; it.auto.activity = false; }
+    if (top && top.score >= 2) { it.activityId = top.a.id; it.activityName = top.a.name; a.activity = true; }
+    else if (a.activity) { it.activityId = ''; it.activityName = ''; }
   }
-  if (!it.trade && it.activityName) {
-    const a = (projById(it.projectId)?.programme || []).find(x => x.name === it.activityName && x.id === it.activityId);
-    if (a?.trade && !it.manual.trade) { it.trade = a.trade; it.auto.trade = true; }
+  if (!it.trades.length && it.activityName && !m.trades) {
+    const act = (projById(it.projectId)?.programme || []).find(x => x.name === it.activityName && x.id === it.activityId);
+    if (act?.trade) { it.trades = [act.trade]; a.trades = true; }
   }
+  syncPrimary(it);
+  autoFields(it);
   return sg;
 }
 
@@ -485,7 +508,8 @@ async function stopVoice() {
   clip.live = [V.prev, V.sess].filter(Boolean).join(' ').trim();
   if (!clip.live && !clip.audioId) it.voices = it.voices.filter(c => c !== clip);
   applySuggestions(it); await saveItem(it);
-  if (S.cur === it) { renderVoice(); renderFiling(); }
+  if (S.cur === it) { renderVoice(); renderFiling(); renderExtra(); renderAnnos(); }
+  if (!(S.settings.key && clip.audioId)) queueAnalyse(it);
   transcribeAll();
 }
 const extFor = (mime, kind) => kind === 'video' ? (/webm/.test(mime) ? 'webm' : /mp4|m4v/.test(mime) ? 'mp4' : 'mov') : /mp4|m4a|aac/.test(mime) ? 'm4a' : /webm/.test(mime) ? 'webm' : /ogg/.test(mime) ? 'ogg' : /wav/.test(mime) ? 'wav' : /mpeg|mp3/.test(mime) ? 'mp3' : /quicktime/.test(mime) ? 'mov' : /png/.test(mime) ? 'png' : /heic/.test(mime) ? 'heic' : /jpe?g/.test(mime) ? 'jpg' : 'bin';
@@ -506,7 +530,8 @@ async function transcribeAll() {
         c.cloud = ((await r.json()).text || '').trim();
       } catch { c.cloudFail = (c.cloudFail || 0) + 1; }
       applySuggestions(it); await saveItem(it);
-      if (S.cur === it) { renderVoice(); renderFiling(); }
+      if (S.cur === it) { renderVoice(); renderFiling(); renderExtra(); renderAnnos(); }
+      if (c.cloud) queueAnalyse(it);
     }
   } finally { transcribing = false; }
 }
@@ -518,30 +543,30 @@ async function openItem(it) {
   if (typeof it === 'string') it = S.items.find(x => x.id === it);
   if (!it) return;
   S.cur = it; $('sheet').hidden = false; $('shRef').textContent = it.ref;
-  $('shMedia').innerHTML = it.thumb ? `<img src="${it.thumb}" alt="">` : '';
+  $('shMedia').innerHTML = it.thumb ? `<img src="${it.thumb}" alt="">` : ''; $('annoLayer').innerHTML = ''; $('annoSvg').innerHTML = '';
   getBlob(it.mediaId).then(b => {
     if (!b || S.cur !== it) return; const u = URL.createObjectURL(b); sheetURLs.push(u);
     $('shMedia').innerHTML = it.kind === 'video' ? `<video src="${u}" controls playsinline preload="metadata" poster="${it.thumb && it.thumb.startsWith('data:image/jpeg') ? it.thumb : ''}"></video>` : `<img src="${u}" alt="Photo ${esc(it.ref)}">`;
+    const im = $('shMedia').querySelector('img'); if (im) im.onload = renderAnnos;
   });
   $('shNote').value = it.note || '';
   $('shLoc').value = it.siteLoc || '';
   $('shResp').value = it.resp || '';
-  $('shStatus').value = it.status || 'Record';
   $('shProject').innerHTML = S.projects.map(p => opt(p.id, p.name, p.id === it.projectId)).join('');
-  $('shPriority').innerHTML = opt('', '—') + SR_DEFAULTS.priorities.map(x => opt(x, x, x === it.priority)).join('');
   $('respList').innerHTML = (S.settings.recentResp || []).map(x => opt(x)).join('');
-  micInfo(''); renderStamp(); renderVoice(); renderFiling();
+  migrateItem(it); $('aiInfo').textContent = it.aiPending && S.settings.aKey ? 'Waiting to analyse…' : (it.aiErr || '');
+  micInfo(''); renderStamp(); renderVoice(); renderFiling(); renderExtra(); renderAnnos();
   $('sheet').querySelector('.sheetbody').scrollTop = 0;
 }
 async function closeSheet() {
   if (V.on) await stopVoice();
   const it = S.cur; if (it) {
-    it.note = $('shNote').value; await saveItem(it);
+    it.note = $('shNote').value; queueAnalyse(it); await saveItem(it);
     if (it.siteLoc) { S.settings.recentLocs = [it.siteLoc, ...(S.settings.recentLocs || []).filter(x => x !== it.siteLoc)].slice(0, 15); }
     if (it.resp) { S.settings.recentResp = [it.resp, ...(S.settings.recentResp || []).filter(x => x !== it.resp)].slice(0, 15); }
     saveSettings();
   }
-  S.cur = null; $('sheet').hidden = true; $('shMedia').innerHTML = '';
+  S.cur = null; $('sheet').hidden = true; $('shMedia').innerHTML = ''; $('annoLayer').innerHTML = ''; $('annoSvg').innerHTML = '';
   sheetURLs.forEach(u => URL.revokeObjectURL(u)); sheetURLs = [];
   renderLists();
 }
@@ -567,40 +592,79 @@ function renderVoice() {
       <textarea data-clip="${c.id}" rows="3" placeholder="${(V.on && V.clip === c) ? 'Listening…' : 'No transcript. Type here, or add an OpenAI key in Settings to transcribe the audio.'}">${esc(clipText(c))}</textarea>
     </div>`).join('');
 }
-function filingChips(boxId, items, cur, field) {
-  $(boxId).innerHTML = items.length ? items.map(x => `<button data-f="${field}" data-v="${esc(x.v)}" class="${x.v === cur ? 'on' : ''}">${esc(x.label)}</button>`).join('') : '<span class="none">No match yet</span>';
+function filingChips(boxId, items, cur, field, auto) {
+  $(boxId).innerHTML = items.length ? items.map(x => `<button data-f="${field}" data-v="${esc(x.v)}" class="${x.v === cur ? 'on' : ''}${x.v === cur && auto ? ' auto' : ''}">${esc(x.label)}</button>`).join('') : '<span class="none">No match yet</span>';
 }
 function renderFiling() {
-  const it = S.cur; if (!it) return;
-  const sg = suggestionsFor(it);
+  const it = S.cur; if (!it) return; migrateItem(it);
+  const sg = suggestionsFor(it); const pend = !it.reviewed;
+  const multi = (box, field, sug) => {
+    const vals = [...it[field]];
+    for (const x of sug) if (!vals.includes(x.name) && vals.length < 6) vals.push(x.name);
+    for (const r of recentValues(it, field === 'categories' ? 'category' : 'trade')) if (!vals.includes(r) && vals.length < 6) vals.push(r);
+    $(box).innerHTML = vals.map(v => `<button data-f="${field}" data-v="${esc(v)}" class="${it[field].includes(v) ? 'on' : ''}${pend && it.auto[field] && it[field].includes(v) ? ' auto' : ''}">${esc(v)}</button>`).join('') + `<button class="more" data-more="${field}">+ more</button>`;
+  };
+  multi('sgCategory', 'categories', sg.cat); multi('sgTrade', 'trades', sg.trd);
   const merge = (arr, field) => { const out = arr.map(x => ({ v: x.name, label: x.name })); for (const r of recentValues(it, field)) if (!out.some(o => o.v === r) && out.length < 5) out.push({ v: r, label: r + ' (recent)' }); if (it[field] && !out.some(o => o.v === it[field])) out.unshift({ v: it[field], label: it[field] }); return out; };
-  filingChips('sgCategory', merge(sg.cat, 'category'), it.category, 'category');
-  filingChips('sgTrade', merge(sg.trd, 'trade'), it.trade, 'trade');
   const actKey = a => a.id + '|' + a.name;
   const acts = sg.act.map(x => ({ v: actKey(x.a), label: (x.a.id ? x.a.id + ' ' : '') + x.a.name + (x.score === 0 && x.today ? ' (on programme today)' : '') }));
   const curAct = it.activityName ? it.activityId + '|' + it.activityName : '';
   if (curAct && !acts.some(a => a.v === curAct)) acts.unshift({ v: curAct, label: (it.activityId ? it.activityId + ' ' : '') + it.activityName });
-  filingChips('sgActivity', acts, curAct, 'activity');
-  filingChips('sgSafety', merge(sg.saf, 'safety'), it.safety, 'safety');
-  fieldSel('shCategory', S.lists.categories.map(x => x.name), it.category, 'Not filed');
-  fieldSel('shTrade', S.lists.trades.map(x => x.name), it.trade, '—');
+  filingChips('sgActivity', acts, curAct, 'activity', pend && it.auto.activity);
+  filingChips('sgSafety', merge(sg.saf, 'safety'), it.safety, 'safety', pend && it.auto.safety);
   fieldSel('shSafety', S.lists.safety.map(x => x.name), it.safety, '—');
   const prog = projById(it.projectId)?.programme || [];
   $('shActivity').innerHTML = opt('', prog.length ? '—' : 'No programme loaded (Settings)') + prog.map(a => opt(actKey(a), (a.id ? a.id + ' ' : '') + a.name + (a.start ? ` (${a.start.slice(5)}→${(a.finish || '').slice(5)})` : ''), actKey(a) === curAct)).join('') + (curAct && !prog.some(a => actKey(a) === curAct) ? opt(curAct, it.activityName, true) : '');
+  $('fActivity').classList.toggle('autof', pend && !!it.auto.activity && !!curAct);
+  $('fSafety').classList.toggle('autof', pend && !!it.auto.safety && !!it.safety);
   $('shFile').textContent = baseName(it) + '.' + extFor(it.mime, it.kind);
 }
+function renderExtra() {
+  const it = S.cur; if (!it) return; const pend = !it.reviewed;
+  const keep = (id, v) => { const e = $(id); if (document.activeElement !== e) e.value = v || ''; };
+  $('shStatus').innerHTML = STATUSES.map(x => opt(x, x, x === (it.status || 'Record'))).join('');
+  $('shPriority').innerHTML = opt('', '—') + SR_DEFAULTS.priorities.map(x => opt(x, x, x === it.priority)).join('');
+  $('shDueType').innerHTML = opt('', '—') + DUE_TYPES.map(x => opt(x, x, x === it.dueType)).join('');
+  keep('shDue', it.due); keep('shTitle', it.title); keep('shResp', it.resp); keep('shLoc', it.siteLoc);
+  const mark = (fid, key, has) => $(fid).classList.toggle('autof', pend && !!it.auto[key] && !!has);
+  mark('fStatus', 'status', it.status && it.status !== 'Record'); mark('fPriority', 'priority', it.priority); mark('fDue', 'due', it.due); mark('fDueType', 'due', it.dueType);
+  mark('fTitle', 'title', it.title); mark('fResp', 'resp', it.resp); mark('fLoc', 'siteLoc', it.siteLoc);
+  const rv = $('shReview');
+  rv.className = 'review ' + (it.reviewed ? 'done' : 'todo');
+  rv.textContent = it.reviewAgain && !it.reviewed ? 'Updated automatically after you approved it. Check the highlighted items, then Approve again.' : it.reviewed ? 'Approved' + (it.reviewedAt ? ' ' + fmtDate(new Date(it.reviewedAt)) + ' ' + fmtTime(new Date(it.reviewedAt)) : '') + '. You can still change anything.' : 'Filled in automatically. Check the highlighted items, then tap Approve.';
+  $('shApprove').textContent = it.reviewed ? 'Done' : 'Approve';
+  $('aShow').checked = it.showAnnos !== false;
+  $('aRun').hidden = !S.settings.aKey;
+  if (!$('aiInfo').textContent) $('aiInfo').textContent = it.aiErr || (S.settings.aKey ? (it.aiPending ? 'Waiting to analyse…' : '') : '');
+}
 let liveT;
-function liveSuggest() { clearTimeout(liveT); liveT = setTimeout(() => { const it = S.cur; if (!it) return; applySuggestions(it); renderFiling(); }, 400); }
+function liveSuggest() { clearTimeout(liveT); liveT = setTimeout(() => { const it = S.cur; if (!it) return; applySuggestions(it); renderFiling(); renderExtra(); renderAnnos(); }, 400); }
 let saveT;
 const queueSave = () => { clearTimeout(saveT); saveT = setTimeout(() => S.cur && saveItem(S.cur), 500); };
 function setField(it, field, v) {
-  it.manual = it.manual || {}; it.auto = it.auto || {};
+  migrateItem(it);
   if (field === 'activity') { const [id, ...n] = (v || '').split('|'); it.activityId = v ? id : ''; it.activityName = v ? n.join('|') : ''; }
+  else if (field === 'categories' || field === 'trades') { const arr = it[field]; const k = arr.indexOf(v); if (k >= 0) arr.splice(k, 1); else if (v) arr.push(v); }
   else it[field] = v;
-  it.manual[field] = true; it.auto[field] = false;
-  if (field === 'activity' && v && !it.trade) { const a = (projById(it.projectId)?.programme || []).find(x => x.id === it.activityId && x.name === it.activityName); if (a?.trade) { it.trade = a.trade; it.auto.trade = true; } }
-  if (field === 'category') applySuggestions(it);
-  renderFiling(); queueSave();
+  if (field === 'dueType' && v && !it.due) { const days = (S.settings.dueDays || {})[v]; if (days !== '' && days != null && !isNaN(+days)) it.due = ymdLocal(addDays(new Date(it.takenAt), +days)); }
+  const key = field === 'dueType' ? 'due' : field;
+  it.manual[key] = true; it.auto[key] = false;
+  if (field === 'activity' && v && !it.trades.length) { const a = (projById(it.projectId)?.programme || []).find(x => x.id === it.activityId && x.name === it.activityName); if (a?.trade) { it.trades = [a.trade]; it.auto.trades = true; } }
+  syncPrimary(it);
+  if (field === 'categories') autoFields(it);
+  renderFiling(); renderExtra(); queueSave();
+}
+async function pickMany(field) {
+  const it = S.cur; if (!it) return;
+  const list = field === 'categories' ? S.lists.categories : S.lists.trades;
+  const body = `<div class="picklist">${list.map(x => `<label class="check"><input type="checkbox" value="${esc(x.name)}" ${it[field].includes(x.name) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div>`;
+  const ok = await dialog(field === 'categories' ? 'Categories' : 'Trades', body, [{ label: 'Cancel', value: false }, { label: 'Done', value: true, cls: 'primary' }]);
+  if (!ok) return;
+  const chosen = [...$('dlgBody').querySelectorAll('input:checked')].map(e => e.value);
+  it[field] = [...it[field].filter(v => chosen.includes(v)), ...chosen.filter(v => !it[field].includes(v))];
+  it.manual[field] = true; it.auto[field] = false; syncPrimary(it);
+  if (field === 'categories') autoFields(it);
+  renderFiling(); renderExtra(); queueSave();
 }
 
 /* ---------------- naming / filing ---------------- */
@@ -623,12 +687,12 @@ function folderFor(it, mode) {
 function renderTop() { $('projName').textContent = curProj()?.name || 'No project'; }
 function thumbHTML(it) {
   const tag = it.category ? (it.category.split('/')[0].trim() + (it.trade ? ' · ' + it.trade.split('/')[0].trim() : '')) : 'Needs filing';
-  return `<button class="th" data-open="${it.id}"><img src="${it.thumb || VID_PH}" alt="" loading="lazy">${it.kind === 'video' ? `<span class="vid">${it.duration ? it.duration + 's' : 'Video'}</span>` : ''}${!it.category ? '<span class="dot"></span>' : ''}<span class="tag">${esc(it.ref + ' ' + tag)}</span></button>`;
+  return `<button class="th" data-open="${it.id}"><img src="${it.thumb || VID_PH}" alt="" loading="lazy">${it.kind === 'video' ? `<span class="vid">${it.duration ? it.duration + 's' : 'Video'}</span>` : ''}${!it.reviewed ? '<span class="dot"></span>' : ''}<span class="tag">${esc(it.ref + ' ' + tag)}</span></button>`;
 }
 function renderToday() {
   const today = ymdLocal(new Date()); const pid = curProj()?.id;
   const list = S.items.filter(x => x.projectId === pid && ymdLocal(new Date(x.takenAt)) === today);
-  $('todayCount').textContent = list.length ? `${list.length} item${list.length > 1 ? 's' : ''}, ${list.filter(x => !x.category).length} need filing` : 'Nothing yet';
+  $('todayCount').textContent = list.length ? `${list.length} item${list.length > 1 ? 's' : ''}, ${list.filter(x => !x.reviewed).length} to review` : 'Nothing yet';
   $('todayList').innerHTML = list.map(thumbHTML).join('');
   $('siteLoc').value = S.settings.siteLoc || '';
   $('siteLocList').innerHTML = (S.settings.recentLocs || []).map(x => opt(x)).join('');
@@ -649,10 +713,11 @@ function renderRecords() {
   const q = norm($('fSearch').value).trim(); const fp = $('fProject').value, fc = $('fCategory').value, ft = $('fTrade').value, ff = $('fFlag').value;
   const list = S.items.filter(it => {
     if (fp && fp !== '*' && it.projectId !== fp) return false;
-    if (fc && it.category !== fc) return false; if (ft && it.trade !== ft) return false;
+    if (fc && !(it.categories || []).includes(fc)) return false; if (ft && !(it.trades || []).includes(ft)) return false;
+    if (ff === 'review' && it.reviewed) return false; if (ff === 'due' && !it.due) return false; if (ff === 'ready' && it.status !== 'Ready for inspection') return false;
     if (ff === 'unfiled' && it.category) return false; if (ff === 'notext' && (it.note || transcriptOf(it))) return false;
     if (ff === 'open' && it.status !== 'Open') return false; if (ff === 'notexported' && it.exported) return false;
-    if (q && !norm([it.ref, it.note, transcriptOf(it), it.category, it.trade, it.activityName, it.activityId, it.safety, it.address, it.siteLoc, it.resp].join(' ')).includes(q)) return false;
+    if (q && !norm([it.ref, it.title, it.note, transcriptOf(it), (it.categories || []).join(' '), (it.trades || []).join(' '), it.activityName, it.activityId, it.safety, it.address, it.siteLoc, it.resp].join(' ')).includes(q)) return false;
     return true;
   });
   let html = '', day = '';
@@ -662,13 +727,16 @@ function renderRecords() {
     const txt = it.note || transcriptOf(it);
     html += `<button class="rec" data-open="${it.id}"><img src="${it.thumb || VID_PH}" alt="" loading="lazy"><div class="meta">
       <b>${esc(it.ref)} · ${fmtTime(d)}${it.kind === 'video' ? ' · video' : ''}${it.siteLoc ? ' · ' + esc(it.siteLoc) : ''}</b>
-      <div>${it.category ? `<span class="pill">${esc(it.category.split('/')[0])}</span>` : '<span class="pill warn">Needs filing</span>'}${it.trade ? `<span class="pill">${esc(it.trade.split('/')[0])}</span>` : ''}${it.status === 'Open' ? '<span class="pill red">Open</span>' : ''}${/High|Critical/.test(it.priority) ? `<span class="pill red">${esc(it.priority)}</span>` : ''}</div>
-      <span class="n">${esc(txt || it.address || '')}</span></div></button>`;
+      ${it.title ? `<span class="t">${esc(it.title)}</span>` : ''}
+      <div>${it.reviewed ? '' : '<span class="pill warn">To review</span>'}${(it.categories || []).map(c => `<span class="pill">${esc(c.split('/')[0])}</span>`).join('') || '<span class="pill warn">Needs filing</span>'}${(it.trades || []).slice(0, 2).map(c => `<span class="pill">${esc(c.split('/')[0])}</span>`).join('')}${it.status === 'Open' ? '<span class="pill red">Open</span>' : it.status === 'Ready for inspection' ? '<span class="pill ok">Ready for inspection</span>' : ''}${/High|Critical/.test(it.priority) ? `<span class="pill red">${esc(it.priority)}</span>` : ''}${it.due ? `<span class="pill${it.due < ymdLocal(new Date()) && it.status !== 'Closed' ? ' red' : ''}">Due ${fmtDate(new Date(it.due + 'T12:00'))}</span>` : ''}</div>
+      <span class="n">${esc(it.title ? txt : (txt || it.address || ''))}</span></div></button>`;
   }
   if (list.length > recLimit) html += `<button class="btn wide" id="moreRec">Show more (${list.length - recLimit})</button>`;
   $('recList').innerHTML = html || '<p class="muted">No records match.</p>';
+  const toReview = list.filter(x => !x.reviewed); $('bulkBar').hidden = ff !== 'review' || !toReview.length;
+  $('bulkApprove').textContent = `Approve all ${toReview.length} shown`; S.bulkList = toReview;
 }
-function renderBadge() { const n = S.items.filter(x => !x.category).length; $('badge').hidden = !n; $('badge').textContent = n; }
+function renderBadge() { const n = S.items.filter(x => !x.reviewed).length; $('badge').hidden = !n; $('badge').textContent = n; }
 function renderLists() { renderTop(); renderToday(); renderBadge(); if ($('v-records').classList.contains('active')) renderRecords(); if ($('v-export').classList.contains('active')) renderExportSummary(); }
 
 /* ---------------- settings ---------------- */
@@ -683,6 +751,8 @@ function renderSettings() {
   const prog = cp.programme || [];
   $('progInfo').textContent = prog.length ? `${prog.length} activities loaded${prog.some(a => a.sample) ? ' (example list, load your own)' : ''}${prog.filter(a => a.start).length ? ', ' + prog.filter(a => a.start).length + ' with dates' : ''}.` : 'No programme loaded.';
   $('sName').value = S.settings.name || ''; $('sLive').checked = !!S.settings.live; $('sKeepAudio').checked = !!S.settings.keepAudio; $('sAutoMic').checked = !!S.settings.autoMic;
+  $('sAKey').value = S.settings.aKey || ''; $('sAModel').value = S.settings.aModel || 'claude-opus-5-5'; $('sAutoAI').checked = S.settings.autoAI !== false;
+  $('dueDays').innerHTML = DUE_TYPES.map(t => `<label class="field"><span>${esc(t)}</span><input type="number" inputmode="numeric" min="0" data-dued="${esc(t)}" value="${esc((S.settings.dueDays || {})[t] ?? '')}"></label>`).join('');
   $('sKey').value = S.settings.key || ''; $('sModel').value = S.settings.model || 'gpt-4o-mini-transcribe'; $('sPrompt').value = S.settings.prompt || '';
   $('ver').textContent = VERSION + (SRec ? '' : ' · live transcript not supported in this browser');
   (async () => {
@@ -854,9 +924,12 @@ function exportItems() {
     if (pid !== '*' && it.projectId !== pid) return false;
     const d = ymdLocal(new Date(it.takenAt)); if (from && d < from) return false; if (to && d > to) return false;
     if (only === 'notexported' && it.exported) return false;
-    if (only === 'safety' && !(/safety/i.test(it.category) || it.safety)) return false;
-    if (only === 'quality' && !/quality|defect/i.test(it.category)) return false;
-    if (only === 'claims' && !/variation|claim|delay|eot|damage/i.test(it.category)) return false;
+    const cj = (it.categories || []).join(' ');
+    if (only === 'safety' && !(/safety/i.test(cj) || it.safety)) return false;
+    if (only === 'quality' && !/quality|defect/i.test(cj)) return false;
+    if (only === 'claims' && !/variation|claim|delay|eot|damage/i.test(cj)) return false;
+    if (only === 'open' && !/Open|Ready/.test(it.status || '')) return false;
+    if (only === 'reviewed' && !it.reviewed) return false;
     return true;
   }).sort((a, b) => a.takenAt.localeCompare(b.takenAt));
 }
@@ -885,11 +958,13 @@ function stampLines(it) {
     it.address || '',
     it.lat != null ? `${it.lat.toFixed(6)}, ${it.lon.toFixed(6)}${it.acc ? ' ±' + it.acc + ' m' : ''}` : 'No GPS',
     wxLine(it.weather),
-    [it.category, it.trade, it.activityName ? (it.activityId ? it.activityId + ' ' : '') + it.activityName : ''].filter(Boolean).join(' · '),
-    (it.note || transcriptOf(it)).replace(/\s+/g, ' ')
+    it.title || '',
+    [(it.categories || []).join(', '), (it.trades || []).join(', '), it.activityName ? (it.activityId ? it.activityId + ' ' : '') + it.activityName : ''].filter(Boolean).join(' · '),
+    [it.status && it.status !== 'Record' ? 'Status: ' + it.status : '', it.due ? `Due ${fmtDate(new Date(it.due + 'T12:00'))}${it.dueType ? ' (' + it.dueType + ')' : ''}` : '', it.resp ? 'Responsible: ' + it.resp : ''].filter(Boolean).join(' · '),
+    (it.annos || []).length && it.showAnnos !== false ? '' : (it.note || transcriptOf(it)).replace(/\s+/g, ' ')
   ].filter(Boolean);
 }
-async function stampPhoto(it, blob) {
+async function stampPhoto(it, blob, withAnnos = true) {
   const url = URL.createObjectURL(blob);
   try {
     const img = new Image(); img.src = url; await img.decode();
@@ -898,6 +973,8 @@ async function stampPhoto(it, blob) {
     const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
     g.drawImage(img, 0, 0, W, H);
     const fs = Math.max(14, Math.round(Math.min(W, H) * 0.026)), lh = fs * 1.32, pad = fs * 0.7, x0 = pad + fs * 0.4;
+    const nLines = stampLines(it).length;
+    if (withAnnos && it.showAnnos !== false) drawAnnotations(g, it, W, H, H - (nLines * lh + pad * 2));
     const font = (w) => `${w} ${fs}px -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif`;
     const lines = stampLines(it).map((l, i) => { g.font = font(i === 0 ? 700 : 500); return fitText(g, l, W - x0 - pad); });
     const bh = lines.length * lh + pad * 2;
@@ -911,14 +988,14 @@ async function stampPhoto(it, blob) {
 }
 function fitText(g, s, w) { if (g.measureText(s).width <= w) return s; let lo = 0, hi = s.length; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (g.measureText(s.slice(0, m) + '…').width <= w) lo = m; else hi = m - 1; } return s.slice(0, lo) + '…'; }
 const COLS = [
-  ['Ref', 'ref', 11], ['Photo', 'thumb', 14], ['File', 'file', 38], ['Type', 'kind', 7], ['Project', 'project', 22], ['Project no.', 'code', 11],
+  ['Ref', 'ref', 11], ['Photo', 'thumb', 14], ['Summary', 'title', 30], ['File', 'file', 38], ['Type', 'kind', 7], ['Project', 'project', 22], ['Project no.', 'code', 11],
   ['Date', 'date', 11], ['Time', 'time', 7], ['Day', 'day', 5], ['Time zone', 'tz', 8], ['Time source', 'timeSource', 16],
   ['Where on site', 'siteLoc', 18], ['Address', 'address', 36], ['Latitude', 'lat', 11], ['Longitude', 'lon', 11], ['GPS accuracy (m)', 'acc', 9], ['Altitude (m)', 'alt', 8], ['GPS source', 'gpsSource', 16], ['Map', 'map', 7],
-  ['Category', 'category', 22], ['Trade', 'trade', 24], ['Programme ID', 'actId', 11], ['Programme activity', 'actName', 30], ['Safety topic', 'safety', 22],
-  ['Priority', 'priority', 9], ['Status', 'status', 9], ['Responsible', 'resp', 16], ['Note', 'note', 40], ['Voice transcript', 'transcript', 50], ['Voice note file(s)', 'audioFiles', 30],
+  ['Category', 'category', 24], ['Trade', 'trade', 26], ['Programme ID', 'actId', 11], ['Programme activity', 'actName', 30], ['Safety topic', 'safety', 22],
+  ['Priority', 'priority', 9], ['Status', 'status', 12], ['Due date', 'due', 11], ['Due for', 'dueType', 14], ['Responsible', 'resp', 16], ['Annotations on photo', 'annos', 44], ['Note', 'note', 40], ['Voice transcript', 'transcript', 50], ['Voice note file(s)', 'audioFiles', 30],
   ['Weather', 'wdesc', 15], ['Temp (°C)', 'temp', 8], ['Feels like (°C)', 'feels', 8], ['Humidity (%)', 'rh', 8], ['Wind (km/h)', 'wind', 8], ['Wind dir', 'windDir', 7], ['Gusts (km/h)', 'gust', 8],
   ['Rain this hour (mm)', 'precip', 9], ['Rain so far today (mm)', 'rainToday', 10], ['Day max / min (°C)', 'tmm', 10], ['Weather source', 'wsrc', 26],
-  ['Filing folder', 'folder', 28], ['Video length (s)', 'duration', 8], ['Original size (MB)', 'mb', 8], ['Recorded by', 'by', 14], ['Exported before', 'exported', 11], ['Record ID', 'id', 16]
+  ['Filing folder', 'folder', 28], ['Video length (s)', 'duration', 8], ['Original size (MB)', 'mb', 8], ['Recorded by', 'by', 14], ['Approved', 'reviewed', 9], ['Filled in by', 'filledBy', 12], ['Exported before', 'exported', 11], ['Record ID', 'id', 16]
 ];
 async function buildWorkbook(items, paths, opts) {
   await loadExcel();
@@ -934,14 +1011,16 @@ async function buildWorkbook(items, paths, opts) {
       date: new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())), time: new Date(Date.UTC(1899, 11, 30, d.getHours(), d.getMinutes(), d.getSeconds())), day: DAYS[d.getDay()], tz: it.tzName || '', timeSource: it.timeSource || '',
       siteLoc: it.siteLoc || '', address: it.address || '', lat: it.lat != null ? +it.lat.toFixed(6) : null, lon: it.lon != null ? +it.lon.toFixed(6) : null, acc: it.acc ?? null, alt: it.alt ?? null, gpsSource: it.gpsSource || '',
       map: it.lat != null ? { text: 'Map', hyperlink: `https://maps.google.com/?q=${it.lat.toFixed(6)},${it.lon.toFixed(6)}` } : '',
-      category: it.category || '', trade: it.trade || '', actId: it.activityId || '', actName: it.activityName || '', safety: it.safety || '', priority: it.priority || '', status: it.status || '', resp: it.resp || '',
+      title: it.title || '', category: (it.categories || []).join('; '), trade: (it.trades || []).join('; '),
+      due: it.due ? new Date(Date.UTC(+it.due.slice(0, 4), +it.due.slice(5, 7) - 1, +it.due.slice(8, 10))) : null, dueType: it.dueType || '',
+      annos: (it.annos || []).map((a, k) => `${k + 1}. ${a.topic}: ${a.text}`).join('\n'), reviewed: it.reviewed ? 'Yes' : 'No', filledBy: it.aiDone ? 'AI + user' : 'App + user', actId: it.activityId || '', actName: it.activityName || '', safety: it.safety || '', priority: it.priority || '', status: it.status || '', resp: it.resp || '',
       note: it.note || '', transcript: transcriptOf(it), audioFiles: (P.audio || []).join('\n'),
       wdesc: w.desc || '', temp: w.temp ?? null, feels: w.feels ?? null, rh: w.rh ?? null, wind: w.wind ?? null, windDir: w.windDir || '', gust: w.gust ?? null, precip: w.precip ?? null, rainToday: w.rainToday ?? null,
       tmm: w.tmax != null ? `${w.tmax} / ${w.tmin}` : '', wsrc: w.src || '', folder: P.folder || folderFor(it, opts.folders).join('/'), duration: it.duration ?? null, mb: it.size ? +(it.size / 1048576).toFixed(1) : null,
       by: it.recordedBy || '', exported: it.exported ? it.exported.slice(0, 10) : '', id: it.id
     });
     row.alignment = { vertical: 'top', wrapText: true };
-    row.getCell('date').numFmt = 'dd/mm/yyyy'; row.getCell('time').numFmt = 'hh:mm';
+    row.getCell('date').numFmt = 'dd/mm/yyyy'; row.getCell('due').numFmt = 'dd/mm/yyyy'; row.getCell('time').numFmt = 'hh:mm';
     for (const k of ['file', 'map']) { const c = row.getCell(k); if (c.value && c.value.hyperlink) c.font = { color: { argb: 'FF0563C1' }, underline: true }; }
     if (opts.thumbs) {
       row.height = 66;
@@ -961,7 +1040,8 @@ async function buildWorkbook(items, paths, opts) {
   sm.addRow({ g: 'Records', v: `${items.length} (${items.filter(x => x.kind === 'photo').length} photos, ${items.filter(x => x.kind === 'video').length} videos)` });
   if (items.length) sm.addRow({ g: 'Period', v: `${fmtDate(new Date(items[0].takenAt))} to ${fmtDate(new Date(items[items.length - 1].takenAt))}` });
   sm.addRow({ g: 'Exported', v: new Date().toLocaleString('en-AU') }); sm.addRow({});
-  count('Category', x => x.category); count('Trade', x => x.trade); count('Programme', x => x.activityName ? (x.activityId + ' ' + x.activityName).trim() : ''); count('Safety', x => x.safety); count('Status', x => x.status);
+  const countMulti = (label, f) => { const m = {}; items.forEach(it => { const v = f(it); (v.length ? v : ['(none)']).forEach(k => { m[k] = (m[k] || 0) + 1; }); }); Object.entries(m).sort((a, b) => b[1] - a[1]).forEach(([k, n]) => sm.addRow({ g: label, v: k, n })); sm.addRow({}); };
+  countMulti('Category', x => x.categories || []); countMulti('Trade', x => x.trades || []); count('Programme', x => x.activityName ? (x.activityId + ' ' + x.activityName).trim() : ''); count('Safety', x => x.safety); count('Status', x => x.status); count('Approved', x => x.reviewed ? 'Yes' : 'No');
   const ab = wb.addWorksheet('About');
   ab.getColumn(1).width = 110;
   ['Site Record export. One row per photo or video.',
@@ -981,7 +1061,7 @@ async function doExport(withMedia) {
   const btns = [$('xZip'), $('xXlsx')]; btns.forEach(b => b.disabled = true);
   try {
     const items = exportItems(); if (!items.length) return;
-    const opts = { folders: $('xFolders').value, stamp: $('xStamp').checked, orig: $('xOrig').checked, video: $('xVideo').checked, audio: $('xAudio').checked, thumbs: $('xThumbs').checked };
+    const opts = { folders: $('xFolders').value, annos: $('xAnnos').checked, stamp: $('xStamp').checked, orig: $('xOrig').checked, video: $('xVideo').checked, audio: $('xAudio').checked, thumbs: $('xThumbs').checked };
     S.settings.xFolders = opts.folders; saveSettings();
     const pid = $('xProject').value; const p = pid === '*' ? null : projById(pid);
     const from = ymdLocal(new Date(items[0].takenAt)), to = ymdLocal(new Date(items[items.length - 1].takenAt));
@@ -998,7 +1078,7 @@ async function doExport(withMedia) {
         const blob = await getBlob(it.mediaId);
         if (blob && it.kind === 'photo') {
           let stamped = null;
-          if (opts.stamp) { try { stamped = await stampPhoto(it, blob); } catch { stamped = null; } }
+          if (opts.stamp) { try { stamped = await stampPhoto(it, blob, opts.annos); } catch { stamped = null; } }
           if (stamped) { P.main = uniq(`${folder}/${base}.jpg`); zip.file(P.main, stamped, { binary: true }); }
           if (!stamped || opts.orig) { const op = uniq(`${folder}/${base}${stamped ? '_original' : ''}.${extFor(it.mime, it.kind)}`); zip.file(op, blob, { binary: true }); if (!P.main) P.main = op; }
         } else if (blob && it.kind === 'video' && opts.video) { P.main = uniq(`${folder}/${base}.${extFor(it.mime, it.kind)}`); zip.file(P.main, blob, { binary: true }); }
@@ -1088,6 +1168,9 @@ function bind() {
   $('projBtn').onclick = pickProject;
   document.addEventListener('click', e => {
     const o = e.target.closest('[data-open]'); if (o) { openItem(o.dataset.open); return; }
+    const mo = e.target.closest('[data-more]'); if (mo && S.cur) { pickMany(mo.dataset.more); return; }
+    const ad = e.target.closest('[data-adel]'); if (ad && S.cur) { S.cur.annos = S.cur.annos.filter(x => x.id !== ad.dataset.adel); S.cur.annosEdited = true; renderAnnos(); queueSave(); return; }
+    const cm = e.target.closest('.chips button[data-f="categories"],.chips button[data-f="trades"]'); if (cm && S.cur) { setField(S.cur, cm.dataset.f, cm.dataset.v); return; }
     const c = e.target.closest('.chips button[data-f]'); if (c && S.cur) { const cur = c.dataset.f === 'activity' ? (S.cur.activityName ? S.cur.activityId + '|' + S.cur.activityName : '') : S.cur[c.dataset.f]; setField(S.cur, c.dataset.f, cur === c.dataset.v ? '' : c.dataset.v); return; }
     const ep = e.target.closest('[data-editproj]'); if (ep) { editProject(projById(ep.dataset.editproj)); return; }
     const up = e.target.closest('[data-useproj]'); if (up) { S.settings.projectId = up.dataset.useproj; S.lastAuto = up.dataset.useproj; saveSettings(); renderAll(); return; }
@@ -1101,19 +1184,31 @@ function bind() {
     const t = e.target; if (!S.cur) return;
     if (t.dataset.clip) { const c = S.cur.voices.find(x => x.id === t.dataset.clip); if (c) { c.text = t.value; liveSuggest(); queueSave(); } }
     else if (t.id === 'shNote') { S.cur.note = t.value; liveSuggest(); queueSave(); }
-    else if (t.id === 'shLoc') { S.cur.siteLoc = t.value; liveSuggest(); queueSave(); }
-    else if (t.id === 'shResp') { S.cur.resp = t.value; queueSave(); }
+    else if (t.id === 'shLoc') { S.cur.siteLoc = t.value; S.cur.manual.siteLoc = true; S.cur.auto.siteLoc = false; liveSuggest(); queueSave(); }
+    else if (t.id === 'shResp') { S.cur.resp = t.value; S.cur.manual.resp = true; S.cur.auto.resp = false; queueSave(); }
+    else if (t.id === 'shTitle') { S.cur.title = t.value; S.cur.manual.title = true; S.cur.auto.title = false; queueSave(); }
+    else if (t.dataset.atext || t.dataset.atopic) { const a = (S.cur.annos || []).find(x => x.id === (t.dataset.atext || t.dataset.atopic)); if (a) { if (t.dataset.atext) a.text = t.value; else a.topic = t.value; S.cur.annosEdited = true; renderAnnosLight(); queueSave(); } }
   });
-  $('shCategory').onchange = e => setField(S.cur, 'category', e.target.value);
-  $('shTrade').onchange = e => setField(S.cur, 'trade', e.target.value);
   $('shSafety').onchange = e => setField(S.cur, 'safety', e.target.value);
   $('shActivity').onchange = e => setField(S.cur, 'activity', e.target.value);
-  $('shPriority').onchange = e => { S.cur.priority = e.target.value; queueSave(); };
-  $('shStatus').onchange = e => { S.cur.status = e.target.value; queueSave(); };
+  $('shPriority').onchange = e => setField(S.cur, 'priority', e.target.value);
+  $('shStatus').onchange = e => setField(S.cur, 'status', e.target.value);
+  $('shDue').onchange = e => setField(S.cur, 'due', e.target.value);
+  $('shDueType').onchange = e => setField(S.cur, 'dueType', e.target.value);
+  const approve = async () => { const it = S.cur; if (!it) return; it.reviewed = true; it.reviewAgain = false; it.reviewedAt = new Date().toISOString(); it.note = $('shNote').value; await saveItem(it); };
+  $('shApprove').onclick = async () => { await approve(); await closeSheet(); };
+  $('aShow').onchange = e => { if (!S.cur) return; S.cur.showAnnos = e.target.checked; renderAnnos(); queueSave(); };
+  $('aAdd').onclick = addAnno;
+  $('aRun').onclick = () => { const it = S.cur; if (!it) return; if (!navigator.onLine) { toast('No signal. It will analyse when you are back online.'); } it.aiDone = false; it.aiFails = 0; it.aiPending = true; aiQ.add(it.id); runAIQueue(it.id); };
+  const lay = $('annoLayer');
+  lay.addEventListener('pointerdown', annoPointerDown); lay.addEventListener('pointermove', annoPointerMove);
+  lay.addEventListener('pointerup', annoPointerUp); lay.addEventListener('pointercancel', annoPointerUp);
+  addEventListener('resize', () => { if (S.cur) renderAnnos(); });
+  $('bulkApprove').onclick = async () => { const list = S.bulkList || []; if (!list.length) return; if (!(await confirmDlg('Approve all', `Approve ${list.length} records as filled in?`, 'Approve'))) return; const t = new Date().toISOString(); for (const it of list) { it.reviewed = true; it.reviewedAt = t; await saveItem(it); } toast(`Approved ${list.length}`); renderLists(); renderRecords(); };
   $('shProject').onchange = e => { S.cur.projectId = e.target.value; S.cur.manual.activity = false; applySuggestions(S.cur); renderFiling(); renderStamp(); queueSave(); };
   $('micBtn').onclick = () => V.on ? stopVoice() : startVoice();
   $('shClose').onclick = closeSheet;
-  $('shNext').onclick = () => { const kind = S.cur?.kind; (kind === 'video' ? $('inVideo') : $('inPhoto')).click(); closeSheet(); };
+  $('shNext').onclick = () => { const kind = S.cur?.kind; (kind === 'video' ? $('inVideo') : $('inPhoto')).click(); approve().then(closeSheet); };
   $('shDelete').onclick = async () => {
     const it = S.cur; if (!it) return;
     if (!(await confirmDlg('Delete ' + it.ref, 'Delete this ' + it.kind + ', its voice notes and details from this phone? This cannot be undone.', 'Delete', 'danger'))) return;
@@ -1135,12 +1230,13 @@ function bind() {
   $('inTrades').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importTrades(f); };
   $('editProg').onclick = editProgText;
   $('clearProg').onclick = async () => { if (await confirmDlg('Clear programme', 'Remove all programme activities for ' + curProj().name + '?', 'Clear', 'danger')) { curProj().programme = []; await saveProjects(); renderSettings(); } };
-  const sset = (id, key, prop = 'value') => $(id).addEventListener('change', () => { S.settings[key] = prop === 'checked' ? $(id).checked : $(id).value.trim(); saveSettings(); if (key === 'key') transcribeAll(); });
-  sset('sName', 'name'); sset('sLive', 'live', 'checked'); sset('sKeepAudio', 'keepAudio', 'checked'); sset('sAutoMic', 'autoMic', 'checked'); sset('sKey', 'key'); sset('sModel', 'model'); sset('sPrompt', 'prompt');
+  const sset = (id, key, prop = 'value') => $(id).addEventListener('change', () => { S.settings[key] = prop === 'checked' ? $(id).checked : $(id).value.trim(); saveSettings(); if (key === 'key') transcribeAll(); if (key === 'aKey' && S.settings.aKey) runAIQueue(); });
+  sset('sName', 'name'); sset('sLive', 'live', 'checked'); sset('sKeepAudio', 'keepAudio', 'checked'); sset('sAutoMic', 'autoMic', 'checked'); sset('sKey', 'key'); sset('sAKey', 'aKey'); sset('sAModel', 'aModel'); sset('sAutoAI', 'autoAI', 'checked');
+  $('dueDays').addEventListener('change', e => { const t = e.target.dataset.dued; if (!t) return; S.settings.dueDays[t] = e.target.value === '' ? '' : +e.target.value; saveSettings(); }); sset('sModel', 'model'); sset('sPrompt', 'prompt');
   $('backupBtn').onclick = backup;
   $('inRestore').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) restore(f); };
   $('enrichBtn').onclick = () => enrichAll(true);
-  const net = () => { $('netChip').hidden = navigator.onLine; if (navigator.onLine) { maybeWx(); enrichAll(); } };
+  const net = () => { $('netChip').hidden = navigator.onLine; if (navigator.onLine) { maybeWx(); enrichAll(); runAIQueue(); } };
   addEventListener('online', net); addEventListener('offline', net); net();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { renderGps(); maybeWx(); enrichAll(); } else if (V.on) stopVoice(); });
 }

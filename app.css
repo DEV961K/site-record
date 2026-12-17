@@ -107,3 +107,26 @@ nav#tabs button.active svg{color:var(--acc2)}
 .picklist button.on{font-weight:700;color:var(--acc2)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + var(--safe-b));z-index:30;background:#111;color:#fff;padding:10px 16px;border-radius:12px;max-width:90vw;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.3)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.annowrap{position:relative;touch-action:pan-y}
+.annowrap .media img{max-height:none}
+.annosvg,.annolayer{position:absolute;left:0;top:0;pointer-events:none}
+.annolayer>*{pointer-events:auto}
+.abox{position:absolute;max-width:44%;background:rgba(255,255,255,.95);color:#111;border:2px solid #13243a;border-left:6px solid var(--acc);border-radius:8px;padding:3px 6px;font-size:11px;line-height:1.25;cursor:grab;touch-action:none;box-shadow:0 2px 8px rgba(0,0,0,.35);user-select:none;-webkit-user-select:none}
+.abox b{display:block;color:#9a5b00;font-size:11px}
+.abox.guess{border-style:dashed}
+.atip{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;background:rgba(255,170,0,.35);border:3px solid #ffaa00;cursor:grab;touch-action:none}
+.atip::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:#13243a}
+.annotools{align-items:center}.annotools .check{margin-top:0;flex:1}
+.arow{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
+.arow input{min-height:36px;padding:6px 10px;font-weight:600}
+.arow textarea{margin-top:4px;min-height:0}
+.anum{flex:none;width:26px;height:26px;border-radius:50%;background:var(--acc);color:#1a1200;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:5px;font-size:14px}
+.review{border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:14px;font-weight:600}
+.review.todo{background:#fff4dc;color:#6b4300;border:1px solid var(--acc)}
+.review.done{background:#e6f4ea;color:#1f5d34;border:1px solid #9bd3ae}
+.chips button.auto{box-shadow:inset 0 0 0 2px var(--acc)}
+.chips button.on.auto{background:#ffd47a}
+.chips button.more{border-style:dashed}
+.field.autof input,.field.autof select{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.pill.ok{border-color:#3fb36b;color:#1f7a3f}
+.rec .meta .t{font-weight:600}
