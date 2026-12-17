@@ -10,105 +10,204 @@ const STATUSES = ['Record', 'Open', 'Ready for inspection', 'Closed'];
 const DUE_TYPES = ['Rectify defect', 'Complete works', 'Submit notice', 'Submit claim', 'Respond to RFI', 'Inspection', 'Make safe', 'Other'];
 
 /* ---------- helpers ---------- */
-const sentenceSplit = t => String(t || '').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+|\s*;\s*|\s+(?:also|and also|another thing|next|secondly|thirdly)[,:]?\s+/i).map(s => s.trim()).filter(s => s.length > 3);
+const sentenceSplit = t => String(t || '').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+|\s*;\s*|\s+(?:also|and also|another thing|next thing|secondly|thirdly)[,:]?\s+/i).map(s => s.trim().replace(/^(and|but|so|then)\s+/i, '')).filter(s => s.length > 3);
+// clauses: sentences further split at commas and 'and then', for picking every category and trade mentioned
+const clauseSplit = t => sentenceSplit(t).flatMap(s => s.split(/\s*,\s*|\s+(?:and then|but|as|because|while|during)\s+/i)).map(s => s.trim()).filter(s => s.length > 3);
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const WD = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const joinS = parts => parts.map(p => String(p || '').trim()).filter(Boolean).map((p, i, a) => i < a.length - 1 && !/[.!?]$/.test(p) ? p + '.' : p).join(' ');
+
+/* ---------- the text everything is filled in from ----------
+   The annotation box (spoken or typed), plus older voice transcripts that are not in it yet.
+   fullText also adds what the user typed straight into a box on the photo. */
+function srcText(it) {
+  const note = String(it.note || '').trim(); const parts = [note];
+  for (const c of it.voices || []) { if (c.inNote) continue; const t = clipText(c); if (t && !note.includes(t)) parts.push(t); }
+  return joinS(parts);
+}
+function fullText(it) {
+  const base = srcText(it);
+  const extra = (it.annos || []).filter(a => a.user && a.text && !base.includes(a.text.trim())).map(a => a.text);
+  return joinS([base, ...extra]);
+}
 
 /* ---------- due date parsing ---------- */
+const NUMW = { one: 1, a: 1, an: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, fourteen: 14, 'twenty one': 21, 'twenty-one': 21, 'twenty eight': 28, 'twenty-eight': 28, thirty: 30, 'forty eight': 48, 'forty-eight': 48, 'twenty four': 24, 'twenty-four': 24, 'seventy two': 72, 'seventy-two': 72 };
+const NUMRX = '(\\d+|one|an?|two|three|four|five|six|seven|eight|nine|ten|fourteen|twenty[ -]one|twenty[ -]eight|thirty|forty[ -]eight|twenty[ -]four|seventy[ -]two)';
+function dueTypeOf(t) {
+  if (/\b(make (it |this |the area |them )?safe|made safe|stop (the )?(work|works|pour|job|lift)|stop work|until (it is |its )?(fixed|safe|rectified))\b/.test(t) || (/\b(immediately|urgent(ly)?|straight away|right away|asap|now|today)\b/.test(t) && /(safety|unsafe|hazard|danger|edge|fall|trip|exposed|handrail|guardrail|barricade|scaffold|void|penetration|live|ppe|harness|collaps|asbestos|spill)/.test(t))) return 'Make safe';
+  if (/\b(notice|notify|notification|eot|extension of time)\b/.test(t)) return 'Submit notice';
+  if (/\b(claim|variation|back[ -]?charg\w*|dayworks|day works|price (it|this|the)|quote)\b/.test(t)) return 'Submit claim';
+  if (/\brfi\b/.test(t)) return 'Respond to RFI';
+  if (/\b(rectif\w*|fix|fixed|fixing|repair\w*|replac\w*|make good|defect\w*|redo|re-do|rework|patch\w*|reinstat\w*|grind|re-?pour|re-?seal|seal (it|the|this)|to be cleaned|clean (it|them|this) off)\b/.test(t) && !/\b(has been|have been|now|all) (fixed|rectified|repaired)\b/.test(t)) return 'Rectify defect';
+  if (/\b(inspect|inspection|hold point|sign off|sign-off|certif|engineer to (check|look|review)|witness)/.test(t)) return 'Inspection';
+  if (/\b(complete|finish|finished|completion|done)\b/.test(t) && /\b(by|before|within|until|needs? to be)\b/.test(t)) return 'Complete works';
+  return '';
+}
 function parseDue(text, takenAt) {
-  const t = ' ' + String(text || '').toLowerCase() + ' ';
+  const t = ' ' + String(text || '').toLowerCase().replace(/[’']/g, '') + ' ';
   const base = new Date(takenAt); base.setHours(12, 0, 0, 0);
-  let type = '';
-  if (/\b(make safe|made safe|immediately|urgent(ly)?|straight away|asap)\b/.test(t) && /(safety|unsafe|hazard|danger|edge|fall|trip|exposed)/.test(t)) type = 'Make safe';
-  else if (/\b(notice|notify|notification|delay notice|eot)\b/.test(t)) type = 'Submit notice';
-  else if (/\b(claim|variation|backcharge|back charge|dayworks)\b/.test(t)) type = 'Submit claim';
-  else if (/\brfi\b/.test(t)) type = 'Respond to RFI';
-  else if (/\b(rectify|rectified|fix|repair|replace|make good|defect|redo|rework|patch)\b/.test(t)) type = 'Rectify defect';
-  else if (/\b(inspect|inspection|hold point|sign off|certif)/.test(t)) type = 'Inspection';
-  else if (/\b(complete|finish|finished|completion)\b/.test(t) && /\b(by|before|within|until)\b/.test(t)) type = 'Complete works';
+  const type = dueTypeOf(t);
   let date = null, m;
-  if (/\b(today|by end of (the )?day|eod|close of business|cob)\b/.test(t)) date = base;
-  else if (/\btomorrow\b/.test(t)) date = addDays(base, 1);
-  else if ((m = t.match(/\b(?:within|in|next)\s+(\d+|one|two|three|four|five|six|seven|ten|fourteen|fourteen|twenty one|twenty-one|twenty eight|twenty-eight)\s+(business\s+|working\s+)?(day|days|week|weeks)\b/))) {
-    const words = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, ten: 10, fourteen: 14, 'twenty one': 21, 'twenty-one': 21, 'twenty eight': 28, 'twenty-eight': 28 };
-    let n = +m[1] || words[m[1]] || 0; const wk = /week/.test(m[3]);
-    if (wk) date = addDays(base, n * 7);
-    else if (m[2]) { date = new Date(base); while (n > 0) { date = addDays(date, 1); if (date.getDay() % 6) n--; } }
+  const nextWd = (wd, next) => { let diff = (wd - base.getDay() + 7) % 7 || 7; if (next && diff < 7 && base.getDay() !== 0 && wd > base.getDay() && false) diff += 7; return addDays(base, diff); };
+  if (/\b(tomorrow|tmrw|tmw)\b/.test(t)) date = addDays(base, 1);
+  else if (/\b(today|tonight|this (morning|afternoon|arvo)|end of (the )?day|eod|close of business|cob|immediately|straight away|right away|asap|urgently)\b/.test(t) || (type === 'Make safe' && /\b(now|stop)\b/.test(t))) date = base;
+  else if ((m = t.match(new RegExp('\\b(?:within|in|next|inside)\\s+(?:the\\s+next\\s+)?' + NUMRX + '\\s+(business\\s+|working\\s+|calendar\\s+)?(hour|hours|hrs|day|days|week|weeks|fortnight)\\b')))) {
+    let n = +m[1] || NUMW[m[1].replace('-', ' ')] || NUMW[m[1]] || 0; const u = m[3];
+    if (/hour|hrs/.test(u)) date = addDays(base, Math.max(0, Math.ceil(n / 24)));
+    else if (/fortnight/.test(u)) date = addDays(base, 14 * n);
+    else if (/week/.test(u)) date = addDays(base, n * 7);
+    else if (m[2] && !/calendar/.test(m[2])) { date = new Date(base); while (n > 0) { date = addDays(date, 1); if (date.getDay() % 6) n--; } }
     else date = addDays(base, n);
   }
-  else if (/\bend of (the )?week\b/.test(t)) date = addDays(base, (5 - base.getDay() + 7) % 7 || 7);
+  else if (/\b(within|in) a fortnight\b/.test(t)) date = addDays(base, 14);
+  else if (/\bend of next week\b/.test(t)) date = addDays(base, ((5 - base.getDay() + 7) % 7 || 7) + 7);
+  else if (/\bend of (the |this )?week\b/.test(t)) date = addDays(base, (5 - base.getDay() + 7) % 7);
+  else if (/\bend of (the |this )?month\b/.test(t)) date = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12);
+  else if ((m = t.match(/\b(?:by|before|on|until|due|for)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?)?(?:\s+of)?(?:\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)?\b/)) && +m[1] >= 1 && +m[1] <= 31 && (m[2] || m[4] || /(st|nd|rd|th)\b/.test(m[0]) || /\b(by|before|until|due)\s+(the\s+)?\d/.test(m[0]))) {
+    const MONS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+    let y = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : base.getFullYear(); let mo = m[2] ? +m[2] - 1 : m[4] ? MONS.indexOf(m[4]) : base.getMonth();
+    date = new Date(y, mo, +m[1], 12);
+    if (!m[2] && !m[4] && date < base) date = new Date(y, mo + 1, +m[1], 12);
+    if ((m[2] || m[4]) && !m[3] && date < addDays(base, -1)) date.setFullYear(y + 1);
+  }
+  else if ((m = t.match(/\b(?:by|before|on|until|due|this|next|for|from)\s+(?:this\s+|next\s+|the\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b/))) {
+    const k = m[1].slice(0, 3); const wd = WD.findIndex(d => d.startsWith(k)); let diff = (wd - base.getDay() + 7) % 7 || 7;
+    date = addDays(base, diff);
+  }
   else if (/\bnext week\b/.test(t)) date = addDays(base, 7);
-  else if (/\bend of (the )?month\b/.test(t)) date = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12);
-  else if ((m = t.match(/\b(?:by|before|on|until|due)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?)?\b/)) && +m[1] <= 31) {
-    let y = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : base.getFullYear(); let mo = m[2] ? +m[2] - 1 : base.getMonth();
-    date = new Date(y, mo, +m[1], 12); if (!m[2] && date < base) date = new Date(y, mo + 1, +m[1], 12);
-    if (m[2] && !m[3] && date < addDays(base, -1)) date.setFullYear(y + 1);
-  }
-  else if ((m = t.match(/\b(?:by|before|on|until|due|this|next)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/))) {
-    const wd = WD.indexOf(m[1]); let diff = (wd - base.getDay() + 7) % 7 || 7; if (/next\s/.test(m[0]) && diff < 7) diff += 0; date = addDays(base, diff);
-  }
   return { type, date: date && !isNaN(date) ? ymdLocal(date) : '' };
 }
 
-/* ---------- rule-based annotations ---------- */
+/* ---------- where on site ---------- */
+const capW = s => s.replace(/\b[a-z]/g, c => c.toUpperCase());
+function parseSiteLoc(text) {
+  const t = ' ' + String(text || '').toLowerCase().replace(/[’']/g, '') + ' ';
+  const out = []; let m;
+  const tg = t.replace(/\bgrid(?:line|lines|s)?\s*[a-z0-9 \/&-]{1,12}?(?=[ ,.]|$)/g, ' ');
+  if ((m = tg.match(/\b(?:level|lvl|floor)\s*(\d{1,3})\b/) || tg.match(/\bl(\d{1,2})\b(?!\s*(mm|m|metres|meters))/))) out.push('Level ' + m[1]);
+  else if ((m = tg.match(/\b(\d{1,2})(?:st|nd|rd|th) (?:floor|level)\b/))) out.push('Level ' + m[1]);
+  else if ((m = tg.match(/\b(?:basement|bsmt)\s*(?:level\s*)?(\d)\b/) || tg.match(/\bb(\d)\b(?!\s*(mm|m)\b)/))) out.push('Basement ' + m[1]);
+  else if ((m = tg.match(/\b(lower ground|upper ground|ground floor|ground level|basement|mezzanine|podium|rooftop|roof top|roof|plant deck|car ?park)\b/))) out.push(capW(m[1].replace('roof top', 'rooftop')));
+  if ((m = t.match(/\bgrid(?:line|lines|s)?\s*((?:[a-z]{1,2}\s?-?\s?\d{1,2}|\d{1,2}\s?-?\s?[a-z]{1,2}|[a-z]{1,2}|\d{1,2})(?:\s*(?:\/|-|to|and|&)\s*(?:[a-z]{1,2}\s?\d{1,2}|\d{1,2}\s?[a-z]{1,2}|[a-z]{1,2}|\d{1,2}))?)\b/))) out.push('Grid ' + m[1].toUpperCase().replace(/\s*(-|\/|TO|AND|&)\s*/g, (x, s) => s === '-' || s === '/' ? s : ' ' + s.toLowerCase() + ' ').replace(/\s+/g, ' ').trim());
+  if ((m = t.match(/\b(unit|apartment|apt|room|suite|tenancy|lot|shop|townhouse|villa)\s*(?:number\s*|no\.?\s*)?(\d{1,4}[a-z]?)\b/))) out.push(capW(m[1].replace(/^apt$/, 'apartment')) + ' ' + m[2].toUpperCase());
+  if ((m = t.match(/\b(stair(?:well|case)?\s*\d*|fire stair\s*\d*|lift (?:core|shaft|lobby|pit)\s*\d*|core \d+|loading dock|plant room|switch room|comms room|bin room|lobby|corridor|balcony|bathroom|ensuite|kitchen|laundry|foyer|driveway|ramp|courtyard|car ?park|basement ramp|site entry|main gate|gate \d+|hoist|crane base|boundary)\b/))) { const a = capW(m[1].trim()); if (out[0] && a.toLowerCase().includes(out[0].toLowerCase())) out[0] = a; else if (!out.some(o => o.toLowerCase() === a.toLowerCase())) out.push(a); }
+  if ((m = t.match(/\b(north|south|east|west|north[ -]?east|north[ -]?west|south[ -]?east|south[ -]?west)(?:ern)?\s+(side|end|elevation|face|wall|boundary|corner|facade|façade|edge)\b/))) out.push(capW(m[1].replace(/\s/, '-')) + ' ' + m[2]);
+  return out.join(', ');
+}
+
+/* ---------- topics and rule-based annotations ---------- */
 function topicOf(sentence) {
   const n = norm(sentence);
   const saf = scoreList(S.lists.safety, n, false)[0], trd = scoreList(S.lists.trades, n)[0], cat = scoreList(S.lists.categories, n)[0];
   const lab = x => x.name.split('/')[0].trim();
-  if (saf && saf.score >= 2) return 'Safety: ' + lab(saf);
+  if (saf && (saf.score >= 2 || /\b(unsafe|hazard|danger|make (it |this |the area )?safe)\b/.test(n))) return 'Safety: ' + lab(saf);
   if (trd && cat) return lab(cat) + ': ' + lab(trd);
   if (trd) return lab(trd);
   if (cat) return lab(cat);
   return 'Note';
 }
 function ruleAnnotations(it) {
-  const text = [transcriptOf(it), it.note].filter(Boolean).join('. ');
   const groups = [];
-  for (const s of sentenceSplit(text)) {
-    const tp = topicOf(s); const g = groups.find(x => x.topic === tp);
+  for (const s of sentenceSplit(srcText(it))) {
+    let tp = topicOf(s); if (tp === 'Note' && groups.length) tp = groups[groups.length - 1].topic; // a sentence with no topic of its own belongs to the one before
+    const g = groups.find(x => x.topic === tp);
     if (g) g.text += ' ' + s; else groups.push({ topic: tp, text: s });
   }
-  return layoutBoxes(groups.slice(0, 6).map((g, i) => ({ id: uid(), topic: g.topic, text: g.text.length > 160 ? g.text.slice(0, 157) + '…' : g.text, x: 0.4 + 0.2 * (i % 2), y: 0.45 + 0.1 * Math.floor(i / 2), guessed: true, src: 'auto' })));
+  return groups.slice(0, 6).map((g, i) => ({ id: uid(), topic: g.topic, text: g.text.length > 160 ? g.text.slice(0, 157) + '…' : g.text, x: 0.4 + 0.2 * (i % 2), y: 0.45 + 0.1 * Math.floor(i / 2), guessed: true, src: 'auto' }));
+}
+// Rebuild the automatic boxes from the latest text, keeping boxes the user typed or moved.
+function mergeRuleAnnos(it) {
+  const old = it.annos || []; const hidden = it.hiddenTopics || [];
+  const keep = old.filter(a => a.user);
+  const fresh = ruleAnnotations(it).filter(f => !keep.some(k => k.topic === f.topic) && !hidden.includes(f.topic));
+  for (const f of fresh) {
+    const o = old.find(a => !a.user && a.topic === f.topic);
+    if (o) { f.id = o.id; if (o.boxMoved) { f.bx = o.bx; f.by = o.by; f.boxMoved = true; } if (o.tipMoved) { f.x = o.x; f.y = o.y; f.tipMoved = true; f.guessed = false; } }
+  }
+  it.annos = layoutBoxes([...keep, ...fresh]);
 }
 
 /* ---------- rule-based pre-fill of the other fields ---------- */
+const RESP_WORDS = 'builder|head contractor|subcontractor|subbie|sub|contractor|plumber|plumbers|electrician|electricians|sparky|sparkies|concreter|concreters|formworker|formworkers|formwork crew|steel fixer|steelfixer|steel fixers|fixers|scaffolder|scaffolders|painter|painters|tiler|tilers|carpenter|carpenters|chippy|chippies|plasterer|plasterers|renderer|glazier|glaziers|roofer|roofers|waterproofer|waterproofers|bricklayer|bricklayers|brickies|landscaper|landscapers|mechanical contractor|hvac contractor|fire contractor|lift contractor|joiner|cabinet maker|engineer|structural engineer|certifier|surveyor|architect|client|superintendent|consultant|site manager|foreman|supervisor|leading hand|safety officer|hse manager|whs officer|cleaner|cleaners|security|demolisher|excavation contractor|piling contractor|civil contractor|precast supplier|supplier';
+const TRADE_RESP = { 'Concrete / formwork': 'Concrete / formwork subcontractor', 'Hydraulics / plumbing': 'Plumber', 'Electrical': 'Electrician', 'Painting': 'Painter', 'Floor finishes / tiling': 'Tiler / floor finisher', 'Scaffolding': 'Scaffolder', 'Waterproofing': 'Waterproofer', 'Masonry / blockwork': 'Bricklayer', 'Windows / glazing': 'Glazier', 'Roofing': 'Roofer', 'Framing / drywall': 'Plasterboard / framing subcontractor', 'Reinforcement': 'Steel fixer', 'Joinery': 'Joiner', 'Mechanical / HVAC': 'Mechanical subcontractor', 'Fire services': 'Fire services subcontractor', 'Cleaning / waste': 'Cleaner' };
+function findResp(text) {
+  const R = '((?:the |our |a )?(?:[a-z]+ )?(?:' + RESP_WORDS + '))';
+  const pats = [
+    new RegExp('\\b(?:get|tell|ask|have|instruct|direct|issue (?:to|a notice to)|backcharge|back charge|back-charge|charge|chase|contact|call|email)\\s+' + R + '\\b'),
+    new RegExp('\\b' + R + '\\s+(?:to|needs to|need to|must|should|will|has to|have to|is to|are to|is responsible|are responsible|to come back)\\b'),
+    new RegExp('\\b[a-z]+ed by\\s+' + R + '\\b'),
+    new RegExp('(?:^\\s*|[.,;] *|\\b(?:the|our|a) )' + R + '\\s+(?:has|have|has not|hasnt|have not|havent|left|damaged|broke|caused|did not|didnt|forgot|failed|missed|installed)\\b'),
+    new RegExp('\\b(?:for|awaiting|waiting (?:for|on)|with)\\s+' + R + '\\s+(?:to|inspection|sign|review|approval)')
+  ];
+  for (const p of pats) { const m = text.match(p); if (m) { let v = m[1].replace(/^(the|our|a) /, '').replace(/^(same|new|other|that|this|their|his|her|we|it|they|them|you|i|will|to|and) /, '').trim(); if (v) return capW(v); } }
+  return '';
+}
 function autoFields(it) {
   const m = it.manual || (it.manual = {}); const a = it.auto || (it.auto = {});
-  const text = [transcriptOf(it), it.note].join(' ').toLowerCase();
+  const text = ' ' + fullText(it).toLowerCase().replace(/[’']/g, '') + ' ';
+  const cats = it.categories || [];
   if (!m.status && !a.statusAI) {
     let st = 'Record';
-    if (/\bready (for|to be) (inspect|inspection|sign ?off|hold point|pour|handover)|\bready to inspect\b|\bfor inspection\b/.test(text)) st = 'Ready for inspection';
-    else if (/\b(now closed|has been (fixed|rectified|repaired|made good)|rectified ok|signed off|closed out)\b/.test(text)) st = 'Closed';
-    else if (it.categories.some(c => /quality|defect|safety|variation|claim|delay|damage/i.test(c))) st = 'Open';
+    if (/\b(ready (for|to be|to)|good to go for|awaiting|waiting (for|on)|booked (in )?for|call(ed)? up for|requesting|request(ed)?)\b[^.]{0,40}\b(inspect\w*|sign[ -]?off|hold point|pour|handover|certif\w*|engineer|witness|check|approval|walkthrough|walk through|ok)\b|\bready to inspect\b|\bfor inspection\b|\bready for (the )?(engineer|certifier|client|superintendent|consultant)\b/.test(text)) st = 'Ready for inspection';
+    else if (/\b(now closed|(has|have) been (fixed|rectified|repaired|made good|made safe|completed|replaced|cleaned( up)?|reinstated)|now (fixed|rectified|repaired|complete|completed|ok|okay|safe)|rectified (ok|okay)|signed off|closed out|all good now|issue (resolved|closed)|resolved|no further action|defect closed)\b/.test(text)) st = 'Closed';
+    else if (cats.some(c => /quality|defect|safety|variation|claim|delay|damage|environment/i.test(c)) || dueTypeOf(text) || /\b(needs? to|must|should|to be (fixed|rectified|repaired|replaced|completed|removed|cleaned|installed))\b/.test(text)) st = 'Open';
     it.status = st; a.status = true;
   }
   if (!m.due && !a.dueAI) {
     const d = parseDue(text, it.takenAt);
-    let type = d.type;
-    if (!type && it.categories.some(c => /safety/i.test(c)) && it.status === 'Open') type = 'Make safe';
-    if (!type && it.categories.some(c => /quality|defect/i.test(c)) && it.status === 'Open') type = 'Rectify defect';
-    let date = d.date;
-    if (!date && type) { const days = (S.settings.dueDays || {})[type]; if (days !== '' && days != null && !isNaN(+days)) date = ymdLocal(addDays(new Date(it.takenAt), +days)); }
+    let type = d.type, date = d.date;
+    if (it.status === 'Closed') { type = ''; date = ''; }
+    else {
+      if (it.status === 'Ready for inspection' && (!type || type === 'Complete works')) type = 'Inspection';
+      if (!type && cats.some(c => /safety/i.test(c)) && it.status === 'Open') type = 'Make safe';
+      if (!type && cats.some(c => /quality|defect|damage/i.test(c)) && it.status === 'Open') type = 'Rectify defect';
+      if (!type && cats.some(c => /variation|claim/i.test(c)) && it.status === 'Open') type = 'Submit claim';
+      if (!type && cats.some(c => /delay/i.test(c)) && it.status === 'Open') type = 'Submit notice';
+      if (!type && cats.some(c => /environment/i.test(c)) && it.status === 'Open') type = /\b(immediately|urgent|asap|straight away|right away|today)\b/.test(text) ? 'Make safe' : 'Rectify defect';
+      if (!type && date && it.status === 'Open') type = 'Complete works';
+      if (it.status === 'Record' && !type) date = '';
+      if (!date && type) { const days = (S.settings.dueDays || {})[type]; if (days !== '' && days != null && !isNaN(+days)) date = ymdLocal(addDays(new Date(it.takenAt), +days)); }
+    }
     it.dueType = type; it.due = date; a.due = true;
   }
+  // never leave Category empty when the note clearly asks for action
+  if (!m.categories && !(it.categories || []).length && it.status !== 'Record') {
+    const map = { 'Rectify defect': /quality|defect/i, 'Make safe': /safety/i, 'Submit claim': /variation|claim/i, 'Submit notice': /delay/i, 'Inspection': /inspection/i, 'Respond to RFI': /variation|claim/i };
+    const rx = map[it.dueType] || (it.status === 'Ready for inspection' ? /inspection/i : null);
+    const c = rx && S.lists.categories.find(x => rx.test(x.name)); if (c) { it.categories = [c.name]; a.categories = true; syncPrimary(it); }
+  }
   if (!m.priority && !a.priorityAI) {
-    let p = '';
-    if (/\b(critical|serious|dangerous|imminent|stop work|immediately)\b/.test(text)) p = 'Critical';
-    else if (/\b(urgent|asap|high priority|unsafe)\b/.test(text) || (it.categories.some(c => /safety/i.test(c)) && it.status === 'Open')) p = 'High';
-    else if (it.status === 'Open') p = 'Medium';
+    let p = 'Info';
+    if (/\b(critical|serious|dangerous|imminent|stop work|stopped work|stop the (pour|work|job)|life threatening|could kill|collaps\w*|asbestos|live (cables?|wires?))\b/.test(text)) p = 'Critical';
+    else if (/\b(urgent|urgently|asap|high priority|unsafe|straight away|right away|immediately)\b/.test(text) || (it.status === 'Open' && /\b(today|tonight|end of (the )?day|cob)\b/.test(text)) || (cats.some(c => /safety/i.test(c)) && it.status === 'Open')) p = 'High';
+    else if (it.status === 'Open' || it.status === 'Ready for inspection') p = 'Medium';
+    else if (/\b(minor|small|cosmetic|low priority)\b/.test(text)) p = 'Low';
+    if (/\b(minor|cosmetic|low priority)\b/.test(text) && p === 'Medium') p = 'Low';
     it.priority = p; a.priority = true;
   }
   if (!m.resp && !a.respAI) {
-    const mm = text.match(/(?:^|[,.;]\s*|\b(?:get|tell|ask|notify|have|for)\s+)(?:the\s+|our\s+)?([a-z]+(?:\s[a-z]+)?)\s+(?:to\s+(?:fix|rectify|repair|clean|clean up|remove|install|complete|replace|make good|redo|patch|sort)|is responsible|are responsible)\b/);
-    let v = mm ? mm[1] : '';
-    if (/^(need|needs|has|have|is|are|was|we|i|you|need us|going|want|this|that|it)\b/.test(v)) v = '';
-    if (v && !/^(us|me|them|it|this|that)$/.test(v)) { it.resp = v.replace(/\b\w/g, c => c.toUpperCase()); a.resp = true; } else if (a.resp) { it.resp = ''; a.resp = false; }
+    let v = findResp(text);
+    if (!v && (it.status === 'Open' || it.status === 'Ready for inspection')) {
+      if (it.status === 'Ready for inspection') { const mm = text.match(/\b(engineer|certifier|surveyor|architect|client|superintendent|consultant|fire engineer|hydraulic engineer)\b/); if (mm) v = capW(mm[1]); }
+      if (!v && it.trades?.[0] && it.status === 'Open' && !(cats.length === 1 && /safety/i.test(cats[0]))) v = TRADE_RESP[it.trades[0]] || it.trades[0].split('/')[0].trim() + ' subcontractor';
+      if (!v && cats.some(c => /safety/i.test(c))) v = 'Site supervisor';
+    }
+    if (v) { it.resp = v; a.resp = true; } else if (a.resp) { it.resp = ''; a.resp = false; }
+  }
+  if (!m.siteLoc) {
+    if (it.siteLocBase == null) it.siteLocBase = a.siteLoc ? '' : (it.siteLoc || '');
+    const found = parseSiteLoc(text);
+    const hasLevel = /^(Level|Basement|Ground|Lower|Upper|Mezzanine|Podium|Roof|Rooftop|Plant|Car)/.test(found);
+    const v = found ? (hasLevel || !it.siteLocBase ? found : it.siteLocBase + ', ' + found) : it.siteLocBase;
+    if (v !== it.siteLoc) { it.siteLoc = v; }
+    a.siteLoc = !!found;
   }
   if (!m.title && !a.titleAI) {
-    const first = sentenceSplit([transcriptOf(it), it.note].filter(Boolean).join('. '))[0] || '';
-    it.title = first.length > 70 ? first.slice(0, 67) + '…' : first; a.title = true;
+    const first = sentenceSplit(fullText(it))[0] || '';
+    it.title = first.length > 70 ? first.slice(0, 67).replace(/\s+\S*$/, '') + '…' : first.replace(/[.]$/, ''); a.title = true;
   }
-  if (it.kind === 'photo' && !it.annosEdited && !it.aiAnnos) it.annos = ruleAnnotations(it);
+  if (it.kind === 'photo' && !(it.aiAnnos && it.aiHash === textHash(it))) { it.aiAnnos = false; mergeRuleAnnos(it); }
 }
 
 /* ---------- AI analysis (Anthropic Claude) ---------- */
@@ -149,7 +248,7 @@ function programmeCandidates(it) {
   scored.sort((a, b) => b.s - a.s);
   return (prog.length <= 60 ? prog.map(a => ({ a })) : scored.slice(0, 60)).map((x, i) => ({ a: x.a, label: `${i + 1}. ${x.a.id ? x.a.id + ' ' : ''}${x.a.name}${x.a.start ? ` (${x.a.start} to ${x.a.finish || '?'})` : ''}`.slice(0, 160) }));
 }
-const AI_SYSTEM = `You prepare the site record for photos and videos taken by a project manager at a commercial building company in Australia. For each item you receive the photo (or a frame from the video), the voice note transcript and typed note from the person who took it, and the project's filing lists. The person will only review and approve what you return, so be accurate and complete, and never invent facts.
+const AI_SYSTEM = `You prepare the site record for photos and videos taken by a project manager at a commercial building company in Australia. For each item you receive the photo (or a frame from the video), the annotation the person spoke or typed when they took it, and the project's filing lists. The person will only review and approve what you return, so be accurate and complete, and never invent facts.
 
 Return:
 - title: a short factual headline, at most 10 words.
@@ -206,9 +305,8 @@ async function aiAnalyse(it) {
     `Captured: ${DAYS[d.getDay()]} ${ymdLocal(d)} ${fmtTime(d)} ${it.tzName || ''}.`,
     `Project: ${p?.name || ''}${p?.address ? ', ' + p.address : ''}.`,
     it.address ? `Location: ${it.address}.` : '', it.weather ? `Weather: ${wxLine(it.weather)}.` : '',
-    `Where on site (entered by the user): ${it.siteLoc || 'not given'}.`,
-    `Voice note transcript: ${transcriptOf(it) || '(none)'}`,
-    `Typed note: ${it.note || '(none)'}`,
+    `Where on site (typed by the user or picked out of the annotation): ${it.siteLoc || 'not given'}.`,
+    `The person's annotation (spoken or typed): ${fullText(it) || '(none)'}`,
     (S.settings.recentResp || []).length ? `Companies used on this project before: ${S.settings.recentResp.join(', ')}.` : ''
   ].filter(Boolean).join('\n');
   const resp = await callClaude({
@@ -242,15 +340,15 @@ function applyAI(it, { r, img, cands }, force) {
     it.dueType = type; it.due = date; a.due = a.dueAI = true;
   }
   if (!m.resp && r.responsible) { it.resp = r.responsible; a.resp = a.respAI = true; }
-  if (!m.siteLoc && !it.siteLoc && r.site_location) { it.siteLoc = r.site_location; a.siteLoc = true; }
+  if (!m.siteLoc && r.site_location && (!it.siteLoc || a.siteLoc || it.siteLoc === it.siteLocBase)) { it.siteLoc = r.site_location; a.siteLoc = true; }
   if (!m.title && r.title) { it.title = r.title; a.title = a.titleAI = true; }
-  if (it.kind === 'photo' && (force || !it.annosEdited)) {
-    const n = r.annotations.length;
-    it.annos = r.annotations.slice(0, 8).map((x, i) => {
+  if (it.kind === 'photo') {
+    const keep = force ? [] : (it.annos || []).filter(a => a.user);
+    const ai = r.annotations.slice(0, 8).map(x => {
       const tx = Math.min(1, Math.max(0, x.x / img.w)), ty = Math.min(1, Math.max(0, x.y / img.h));
       return { id: uid(), topic: x.topic, text: x.text, x: tx, y: ty, guessed: !x.confident, src: 'ai' };
-    });
-    layoutBoxes(it.annos); it.aiAnnos = true; it.annosEdited = false;
+    }).filter(x => !keep.some(k => k.topic.toLowerCase() === x.topic.toLowerCase()));
+    it.annos = layoutBoxes([...keep, ...ai]); it.aiAnnos = true; it.hiddenTopics = [];
   }
   if (it.reviewed) { it.reviewed = false; it.reviewAgain = true; }
   syncPrimary(it);
@@ -276,7 +374,7 @@ function layoutBoxes(annos) {
   }
   return annos;
 }
-const textHash = it => [transcriptOf(it), it.note, it.siteLoc, it.projectId].join('|');
+const textHash = it => [fullText(it), it.projectId].join('|');
 const aiQ = new Set(); let aiBusy = false, aiT;
 function queueAnalyse(it, now) {
   if (!it) return;
@@ -338,7 +436,7 @@ function drawAnnoOverlay() {
   if (!isPhoto || it.showAnnos === false) { layer.innerHTML = ''; svg.innerHTML = ''; return; }
   const media = wrap.querySelector('img'); if (!media) return;
   const W = media.clientWidth, H = media.clientHeight; if (!W || !H) return;
-  layer.style.width = svg.style.width = W + 'px'; layer.style.height = svg.style.height = H + 'px';
+  layer.style.width = svg.style.width = W + 'px'; layer.style.height = svg.style.height = H + 'px'; layer.style.left = svg.style.left = media.offsetLeft + 'px'; layer.style.top = svg.style.top = media.offsetTop + 'px';
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   layer.innerHTML = (it.annos || []).map((a, i) => `<div class="abox${a.guessed ? ' guess' : ''}" data-anno="${a.id}" style="left:${a.bx * 100}%;top:${a.by * 100}%"><b>${i + 1}. ${esc(a.topic)}</b>${esc(a.text)}</div><div class="atip" data-tip="${a.id}" style="left:${a.x * 100}%;top:${a.y * 100}%"></div>`).join('');
   let lines = '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ffaa00"/></marker></defs>';
@@ -357,6 +455,7 @@ function renderAnnoList() {
   const it = S.cur; if (!it) return;
   const L = $('annoList');
   if (it.kind !== 'photo') { L.innerHTML = ''; return; }
+  if (L.contains(document.activeElement)) return; // don't disturb typing in a box
   const any = (it.annos || []).length;
   L.innerHTML = any ? (it.annos.map((a, i) => `<div class="arow"><span class="anum">${i + 1}</span><div class="grow"><input data-atopic="${a.id}" value="${esc(a.topic)}" aria-label="Topic ${i + 1}"><textarea data-atext="${a.id}" rows="2" aria-label="Annotation ${i + 1}">${esc(a.text)}</textarea></div><button class="btn small ghost" data-adel="${a.id}" aria-label="Remove annotation ${i + 1}">✕</button></div>`).join('') +
     ((it.annos || []).some(a => a.guessed) ? '<p class="muted small">Dashed arrows are a best guess. Drag the yellow dot onto the right spot, or drag a box to move it.</p>' : '<p class="muted small">Drag a box or its yellow dot to adjust.</p>'))
@@ -376,19 +475,19 @@ function annoPointerMove(e) {
   const dx = (e.clientX - drag.ox) / drag.rect.width, dy = (e.clientY - drag.oy) / drag.rect.height;
   if (Math.abs(dx) + Math.abs(dy) > 0.005) drag.moved = true;
   const cl = v => Math.min(1, Math.max(0, v));
-  if (drag.kind === 'tip') { drag.a.x = cl(drag.sx + dx); drag.a.y = cl(drag.sy + dy); drag.a.guessed = false; }
+  if (drag.kind === 'tip') { drag.a.x = cl(drag.sx + dx); drag.a.y = cl(drag.sy + dy); drag.a.guessed = false; drag.a.tipMoved = true; }
   else { drag.a.bx = cl(drag.sx + dx); drag.a.by = cl(drag.sy + dy); drag.a.boxMoved = true; }
   drawAnnoOverlay();
 }
 function annoPointerUp() {
   if (!drag) return; const it = S.cur;
-  if (drag.moved && it) { it.annosEdited = true; drag.a.src = drag.a.src === 'ai' ? 'ai-adjusted' : 'user'; queueSave(); }
+  if (drag.moved && it) { it.annosEdited = true; if (drag.a.src === 'ai') drag.a.src = 'ai-adjusted'; queueSave(); }
   drag = null;
 }
 function addAnno() {
   const it = S.cur; if (!it) return; it.annos = it.annos || [];
   const n = it.annos.length;
-  it.annos.push({ id: uid(), topic: 'Note', text: '', bx: n % 2 ? 0.73 : 0.27, by: 0.15 + (Math.floor(n / 2) % 4) * 0.18, x: 0.5, y: 0.5, guessed: true, src: 'user' });
+  it.annos.push({ id: uid(), topic: 'Note', text: '', bx: n % 2 ? 0.73 : 0.27, by: 0.15 + (Math.floor(n / 2) % 4) * 0.18, x: 0.5, y: 0.5, guessed: true, src: 'user', user: true, boxMoved: true });
   it.annosEdited = true; it.showAnnos = true; $('aShow').checked = true; renderAnnos(); queueSave();
   setTimeout(() => document.querySelector(`[data-atext="${it.annos[n].id}"]`)?.focus(), 50);
 }

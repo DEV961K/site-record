@@ -7,13 +7,13 @@ A site photo and video log for iPhone (works on Android and desktop too). Instal
 - Date, time, day and time zone (from the camera, or from the photo's metadata for camera-roll imports)
 - GPS position and accuracy, plus a street address (OpenStreetMap)
 - Weather for that place and hour: conditions, temperature, feels like, humidity, wind and gusts, rain this hour and rain so far that day (Open-Meteo)
-- Voice notes: the audio is kept and transcribed, plus a typed note
+- Talk button right under the photo or video: what you say is written straight into the annotation as you speak, and every field fills in live. For videos, the clip replays (muted) while you talk over it. If live speech isn't available, Talk opens the keyboard so you can use its microphone.
 - Filing: category (quality, safety, progress, variation, delay and others), trade, programme activity and safety topic, suggested automatically from what you say or type
 - Where on site, priority, status (record, open, closed) and responsible party
 
 ## Automatic annotation and review
 
-- Each topic in your voice note becomes a numbered text box with an arrow on the photo. Drag a box or its yellow dot to adjust. Boxes and arrows are drawn onto the exported photo.
+- Each topic in your annotation becomes a numbered text box with an arrow on the photo. Drag a box or its yellow dot to adjust. Boxes and arrows are drawn onto the exported photo.
 - Category and trade (several of each), programme activity, safety topic, status (Record, Open, Ready for inspection, Closed), priority, due date and what it is due for, responsible party and a one-line summary are all filled in automatically. Orange outlines mark suggestions; tap Approve when they look right. Records shows everything still to review, with "Approve all".
 - Free mode works offline from your words. With an Anthropic API key (Settings), Claude looks at each photo with your note, points each arrow at the right spot and fills in every field (about 5 to 10 cents per photo).
 

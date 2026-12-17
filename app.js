@@ -3,7 +3,7 @@
    voice notes, filing suggestions and Excel export. All data stays on the device
    (IndexedDB). Network is only used for address lookup (OpenStreetMap Nominatim),
    weather (Open-Meteo) and, if the user adds a key, OpenAI transcription. */
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -58,6 +58,19 @@ function parseList(lines) {
 const listToText = arr => arr.map(x => x.name + (x.kw.length ? ': ' + x.kw.join(', ') : '')).join('\n');
 const defaultLists = () => ({ trades: parseList(SR_DEFAULTS.trades), categories: parseList(SR_DEFAULTS.categories), safety: parseList(SR_DEFAULTS.safety) });
 
+// Bring new default keywords into lists saved by an older version, keeping the user's own edits.
+function mergeDefaultLists() {
+  const d = defaultLists(); const rmv = SR_DEFAULTS.kwRemoved || {};
+  for (const key of ['categories', 'trades', 'safety']) {
+    const cur = S.lists[key] || (S.lists[key] = []);
+    for (const e of d[key]) {
+      const m = cur.find(x => x.name === e.name);
+      if (!m) continue;
+      const drop = (rmv[key] || {})[e.name] || [];
+      m.kw = [...new Set([...m.kw.filter(k => !drop.includes(k)), ...e.kw])];
+    }
+  }
+}
 const saveSettings = () => DB.put('kv', { k: 'settings', v: S.settings });
 const saveProjects = () => DB.put('kv', { k: 'projects', v: S.projects });
 const saveLists = () => DB.put('kv', { k: 'lists', v: S.lists });
@@ -70,6 +83,7 @@ async function load() {
   S.settings = Object.assign({}, DEF_SETTINGS, (await DB.get('kv', 'settings'))?.v || {});
   S.projects = (await DB.get('kv', 'projects'))?.v || [];
   S.lists = (await DB.get('kv', 'lists'))?.v || defaultLists();
+  if ((S.settings.listsVer || 1) < SR_DEFAULTS.listsVersion) { mergeDefaultLists(); S.settings.listsVer = SR_DEFAULTS.listsVersion; await saveLists(); await saveSettings(); }
   if (!S.projects.length) {
     S.projects = [{ id: uid(), name: 'My project', code: 'P1', address: '', lat: null, lon: null, radius: 500, seq: 0, programme: SR_DEFAULTS.sampleProgramme.map(a => ({ ...a, start: '', finish: '', kw: [], sample: true })) }];
     S.settings.projectId = S.projects[0].id;
@@ -306,7 +320,7 @@ async function createItem(file, source) {
     kind: isVid ? 'video' : 'photo', mime: file.type || (isVid ? 'video/quicktime' : 'image/jpeg'), origName: file.name || '', size: file.size,
     createdAt: new Date(now).toISOString(), takenAt: null, timeSource: '', tzName: '', lat: null, lon: null, acc: null, alt: null, gpsSource: '',
     address: '', suburb: '', weather: null, note: '', voices: [], category: '', trade: '', activityId: '', activityName: '', safety: '',
-    priority: '', status: 'Record', resp: '', siteLoc: S.settings.siteLoc || '', manual: {}, auto: {}, recordedBy: S.settings.name || '',
+    priority: '', status: 'Record', resp: '', siteLoc: S.settings.siteLoc || '', siteLocBase: S.settings.siteLoc || '', manual: {}, auto: {}, recordedBy: S.settings.name || '',
     exported: null, mediaId: uid(), thumb: '', source,
     categories: [], trades: [], annos: [], showAnnos: true, reviewed: false, due: '', dueType: '', title: ''
   };
@@ -344,7 +358,7 @@ async function onFiles(input, source) {
     for (const f of files) last = await createItem(f, source);
   } catch (e) { toast('Could not save: ' + e.message, 6000); return; }
   requestPersist(); renderLists();
-  if (files.length === 1) { openItem(last); if (S.settings.autoMic && source === 'camera') startVoice(); }
+  if (files.length === 1) { await openItem(last, source === 'camera'); if (S.settings.autoMic && source === 'camera') startVoice(); }
   else toast(`${files.length} items added`);
 }
 async function requestPersist() {
@@ -354,16 +368,36 @@ async function requestPersist() {
 /* ---------------- suggestions ---------------- */
 const STOP = new Set('the and for with from that this are was were has have had into onto over under off out all any but not our its their them then than there here very just been being of to in on at by is it be as or no up'.split(' '));
 const norm = t => ' ' + String(t || '').toLowerCase().replace(/[’']/g, '').replace(/\blevel\s*(\d+)/g, 'l$1').replace(/\blvl\s*(\d+)/g, 'l$1').replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
-const has = (text, phrase) => { const p = norm(phrase).trim(); return p.length > 1 && text.includes(' ' + p + ' '); };
+// whole word or phrase, also matching simple plurals (board -> boards, batch -> batches)
+const has = (text, phrase) => { const p = norm(phrase).trim(); return p.length > 1 && (text.includes(' ' + p + ' ') || text.includes(' ' + p + 's ') || text.includes(' ' + p + 'es ')); };
+// Multi-word phrases win over the single words inside them ("floor waste" is plumbing, not waste),
+// and places ("east facade", "grid B3") are not trades.
+let phraseCache = null, phraseKey = '';
+function allPhrases() {
+  const key = S.lists; if (phraseCache && phraseKey === key) return phraseCache;
+  const set = new Set(); for (const l of [S.lists.categories, S.lists.trades, S.lists.safety]) for (const e of l || []) for (const k of e.kw) { const p = norm(k).trim(); if (p.includes(' ')) set.add(p); }
+  phraseCache = [...set].sort((x, y) => y.length - x.length); phraseKey = key; return phraseCache;
+}
+function maskText(text) {
+  let t = text.replace(/ (north|south|east|west)(ern)? (facade|façade|elevation|side|end|face|wall|boundary|edge) /g, ' $1_$3 ').replace(/ grid(line)?s? [a-z]{0,2} ?\d{0,2}(?= )/g, ' grid_ref ');
+  for (const p of allPhrases()) if (t.includes(' ' + p + ' ') || t.includes(' ' + p + 's ')) t = t.split(' ' + p + ' ').join(' ' + p.replace(/ /g, '_') + ' ').split(' ' + p + 's ').join(' ' + p.replace(/ /g, '_') + 's ');
+  return t;
+}
+const hasW = (text, masked, k) => k.includes(' ') ? has(text, k) : has(masked, k);
+// when two categories tie, the one that needs action comes first
+const CAT_RANK = n => /safety/i.test(n) ? 0.4 : /quality|defect/i.test(n) ? 0.3 : /damage/i.test(n) ? 0.25 : /environment/i.test(n) ? 0.2 : /variation|claim|delay/i.test(n) ? 0.15 : /inspection/i.test(n) ? 0.1 : /progress/i.test(n) ? -0.2 : 0;
 function scoreList(list, text, useName = true) {
+  const masked = maskText(text); const isCat = list === S.lists.categories;
   return list.map(e => {
     let s = 0;
-    if (useName) for (const part of e.name.split(/[\/,()]/)) if (has(text, part)) s += 2;
-    for (const k of e.kw) if (has(text, k)) s += k.includes(' ') ? 2 : 1;
+    if (useName) for (const part of e.name.split(/[\/,()]/)) if (part.trim() && hasW(text, masked, part.trim().toLowerCase())) s += 2;
+    const seen = new Set();
+    for (const k of e.kw) { const st = k.replace(/(es|s)$/, ''); if (seen.has(st)) continue; if (hasW(text, masked, k)) { seen.add(st); s += k.includes(' ') ? 2 : 1; } }
+    if (s > 0 && isCat) s += CAT_RANK(e.name);
     return { name: e.name, score: s };
   }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
 }
-const itemText = it => norm([it.note, transcriptOf(it), it.siteLoc].join(' '));
+const itemText = it => norm([fullText(it), it.siteLoc].join(' '));
 function scoreActs(it, text) {
   const p = projById(it.projectId); const prog = p?.programme || []; const d = ymdLocal(new Date(it.takenAt));
   const trade = (it.trade || '').toLowerCase();
@@ -409,6 +443,8 @@ function migrateItem(it) {
   it.due = it.due || ''; it.dueType = it.dueType || ''; it.title = it.title || '';
   it.manual = it.manual || {}; it.auto = it.auto || {};
   if (it.manual.category) it.manual.categories = true; if (it.manual.trade) it.manual.trades = true;
+  if (it.annosEdited && !it.annoV2) for (const a of it.annos) if (a.src === 'user' || a.src === 'ai-adjusted') a.user = true;
+  it.annoV2 = true;
   syncPrimary(it);
 }
 function applySuggestions(it) {
@@ -418,8 +454,8 @@ function applySuggestions(it) {
   if (it.aiDone && it.aiHash === textHash(it)) { syncPrimary(it); return sg; }
   const m = it.manual, a = it.auto;
   // one topic per sentence: each sentence adds its best category and trade
-  const perSentence = list => { const out = []; for (const snt of sentenceSplit([transcriptOf(it), it.note].join('. '))) { const n = norm(snt); let sc = scoreList(list, n); if (list === S.lists.categories) { const sf = scoreList(S.lists.safety, n, false)[0]; const safeCat = list.find(c => /safety/i.test(c.name)); if (sf && safeCat && (sf.score >= 2 || /\b(unsafe|hazard|danger|make safe)/.test(n))) { const e = sc.find(c => c.name === safeCat.name); if (e) e.score += sf.score; else sc.push({ name: safeCat.name, score: sf.score }); sc.sort((x, y) => y.score - x.score); } } if (sc[0] && !out.includes(sc[0].name)) out.push(sc[0].name); } return out; };
-  const pickMulti = (arr, list) => { const out = perSentence(list); for (const x of arr) if (!out.includes(x.name) && (out.length === 0 ? x.score >= 1 : x.score >= 3)) out.push(x.name); return out.slice(0, 4); };
+  const perSentence = list => { const out = []; for (const snt of clauseSplit(fullText(it))) { const n = norm(snt); let sc = scoreList(list, n); if (list === S.lists.categories) { const sf = scoreList(S.lists.safety, n, false)[0]; const safeCat = list.find(c => /safety/i.test(c.name)); if (sf && safeCat && (sf.score >= 2 || /\b(unsafe|hazard|danger|make (it |this |the area )?safe)/.test(n))) { const e = sc.find(c => c.name === safeCat.name); if (e) e.score += sf.score; else sc.push({ name: safeCat.name, score: sf.score }); sc.sort((x, y) => y.score - x.score); } } for (const x of sc) if (x.score >= sc[0].score - 0.5 && !out.includes(x.name)) out.push(x.name); } return out; };
+  const pickMulti = (arr, list) => { const out = perSentence(list); for (const x of arr) if (!out.includes(x.name) && (out.length === 0 ? x.score >= 1 : x.score >= (list === S.lists.categories ? 2 : 3))) out.push(x.name); return out.slice(0, 4); };
   if (!m.categories) { it.categories = pickMulti(sg.cat, S.lists.categories); a.categories = true; }
   if (!m.trades) { it.trades = pickMulti(sg.trd, S.lists.trades); a.trades = true; }
   if (!m.safety) { const safetyish = it.categories.some(c => /safety/i.test(c)) || sg.saf[0]?.score >= 2; it.safety = safetyish && sg.saf[0] ? sg.saf[0].name : ''; a.safety = true; }
@@ -437,63 +473,108 @@ function applySuggestions(it) {
   return sg;
 }
 
-/* ---------------- voice notes ---------------- */
+/* ---------------- voice: speak straight into the annotation ---------------- */
 const SRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const V = { on: false };
 const clipText = c => (c.text ?? (c.cloud || c.live || '')).trim();
 const transcriptOf = it => (it.voices || []).map(clipText).filter(Boolean).join('\n');
-const micInfo = m => { $('micInfo').textContent = m || ''; };
-async function startVoice() {
-  const it = S.cur; if (!it || V.on) return;
-  const useSR = !!(S.settings.live && SRec);
-  const useRec = S.settings.keepAudio || !useSR || !!S.settings.key;
-  Object.assign(V, { on: true, item: it, t0: Date.now(), prev: '', sess: '', srDead: !useSR, restarts: 0, rec: null, stream: null, chunks: [] });
-  V.clip = { id: uid(), at: new Date().toISOString(), live: '', cloud: '', text: null, mime: '', dur: 0, audioId: null };
-  it.voices = it.voices || []; it.voices.push(V.clip);
-  renderVoice();
-  if (useRec) {
-    try {
-      V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      const mt = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
-      V.rec = new MediaRecorder(V.stream, mt ? { mimeType: mt } : undefined);
-      V.rec.ondataavailable = e => { if (e.data && e.data.size) V.chunks.push(e.data); };
-      V.rec.start(1000);
-    } catch (e) {
-      V.rec = null; if (V.stream) V.stream.getTracks().forEach(t => t.stop()); V.stream = null;
-      if (!useSR) { V.on = false; it.voices.pop(); renderVoice(); micInfo('Microphone not available (' + (e.name || e.message) + '). Allow microphone access, or type with the keyboard mic.'); return; }
-    }
+const micInfo = m => { $('micInfo').textContent = m || ''; $('micInfo').hidden = !m; };
+const capFirst = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const joinSp = (a, b) => { a = String(a || '').trim(); b = capFirst(String(b || '').trim()); if (!a) return b; if (!b) return a; return /[.!?,;:]$/.test(a) ? a + ' ' + b : a + '. ' + b; };
+function growNote() { const t = $('shNote'); t.style.height = 'auto'; t.style.height = Math.min(Math.max(t.scrollHeight + 2, 84), 260) + 'px'; }
+function showNote(it) { if (S.cur !== it) return; const t = $('shNote'); if (t.value !== (it.note || '')) { t.value = it.note || ''; growNote(); } }
+function sheetVideo() { return $('shMedia').querySelector('video'); }
+// iOS sometimes returns each result as the whole phrase so far; keep only the longest version.
+function srText(results) {
+  const parts = [];
+  for (let i = 0; i < results.length; i++) {
+    const s = (results[i][0]?.transcript || '').trim(); if (!s) continue;
+    const last = parts[parts.length - 1];
+    if (last && s.toLowerCase().startsWith(last.toLowerCase())) parts[parts.length - 1] = s;
+    else if (last && last.toLowerCase().startsWith(s.toLowerCase())) continue;
+    else parts.push(s);
   }
-  if (useSR) startSR();
+  return parts.join(' ');
+}
+function writeLive() {
+  const it = V.item; V.clip.live = [V.prev, V.sess].filter(Boolean).join(' ').trim();
+  it.note = joinSp(V.base, V.clip.live); V.written = it.note; showNote(it); if (it.note) $('talkHint').textContent = ''; liveSuggest();
+}
+// Must be called straight from the tap, so iOS allows the microphone, keyboard and video.
+function startVoice() {
+  const it = S.cur; if (!it || V.on) return;
+  const vid = it.kind === 'video' ? sheetVideo() : null;
+  if (vid) { try { vid.muted = true; vid.currentTime = 0; const p = vid.play(); if (p) p.catch(() => { }); } catch { } }
+  const useSR = !!(S.settings.live !== false && SRec);
+  if (!useSR && !S.settings.key) {
+    // No speech recognition on this phone: use the keyboard's own microphone instead.
+    const t = $('shNote'); t.focus(); const n = t.value.length; try { t.setSelectionRange(n, n); } catch { }
+    if (t.value && !/\s$/.test(t.value)) { t.value += /[.!?]$/.test(t.value.trim()) ? ' ' : '. '; it.note = t.value; }
+    micInfo('Tap the microphone key on the keyboard and speak. Your words go straight into the annotation and everything below fills in.');
+    return;
+  }
+  Object.assign(V, { on: true, item: it, t0: Date.now(), prev: '', sess: '', srDead: !useSR, restarts: 0, rec: null, stream: null, chunks: [], base: (it.note || '').trim(), written: null, vid, heard: false });
+  V.clip = { id: uid(), at: new Date().toISOString(), live: '', cloud: '', text: null, mime: '', dur: 0, audioId: null, inNote: true };
+  it.voices = it.voices || []; it.voices.push(V.clip);
+  $('micBtn').classList.add('rec'); micInfo(useSR ? 'Listening… speak now.' : 'Recording… it will be typed out when you stop.');
+  // Keep the audio file only when it will be transcribed in the cloud, or when there is no live transcript.
+  // (On iPhone, recording audio and live transcription at the same time can starve the transcript.)
+  V.wantAudio = !!S.settings.key || !useSR || (!isIOS && S.settings.keepAudio);
+  if (useSR) startSR(); else startRec();
+  if (useSR && V.wantAudio) setTimeout(() => { if (V.on && !V.rec) startRec(); }, isIOS ? 900 : 0);
   V.timer = setInterval(() => {
     const s = Math.round((Date.now() - V.t0) / 1000);
     $('micLabel').textContent = `Stop  ${Math.floor(s / 60)}:${p2(s % 60)}`;
     if (s >= 300) stopVoice();
   }, 500);
+  $('micLabel').textContent = 'Stop  0:00';
+  renderVoice();
+}
+async function startRec() {
+  if (!V.on || V.rec) return;
+  try {
+    V.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (!V.on) { V.stream.getTracks().forEach(t => t.stop()); V.stream = null; return; }
+    const mt = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
+    V.rec = new MediaRecorder(V.stream, mt ? { mimeType: mt } : undefined);
+    V.rec.ondataavailable = e => { if (e.data && e.data.size) V.chunks.push(e.data); };
+    V.rec.start(1000);
+  } catch (e) {
+    V.rec = null; if (V.stream) V.stream.getTracks().forEach(t => t.stop()); V.stream = null;
+    if (V.srDead) { micInfo('Microphone not available (' + (e.name || e.message) + '). Allow the microphone for this site in Settings > Safari, or type the annotation.'); stopVoice(); }
+  }
 }
 function startSR() {
   try {
     const r = new SRec(); r.lang = 'en-AU'; r.continuous = true; r.interimResults = true;
-    r.onresult = e => {
-      let s = ''; for (let i = 0; i < e.results.length; i++) s += e.results[i][0].transcript;
-      V.sess = s.trim(); V.clip.live = [V.prev, V.sess].filter(Boolean).join(' ');
-      renderClipText(V.clip); liveSuggest();
-    };
+    r.onaudiostart = () => { V.heard = true; };
+    r.onresult = e => { if (V.recog !== r) return; V.sess = srText(e.results); writeLive(); };
     r.onerror = e => {
+      if (V.recog !== r) return;
       if (['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported'].includes(e.error)) {
         V.srDead = true;
-        micInfo(V.rec ? 'Live transcript is not available here. Your audio is still being recorded.' : 'Live transcript is not available here. Tap the Note box and use the keyboard microphone.');
+        const said = [V.prev, V.sess].filter(Boolean).join(' ');
+        if (S.settings.key) { micInfo('Live transcript stopped. Still recording, it will be typed out when you stop.'); startRec(); }
+        else if (said) { micInfo('Live transcript paused. Tap Talk again to add more.'); stopVoice(); }
+        else { micInfo(''); stopVoice().then(() => { const t = $('shNote'); t.focus(); micInfo('Live speech is not available here. Tap the microphone key on the keyboard and speak into the annotation.'); }); }
       }
     };
     r.onend = () => {
+      if (V.recog !== r) return;
       if (V.sess) { V.prev = [V.prev, V.sess].filter(Boolean).join(' '); V.sess = ''; }
-      if (V.on && !V.srDead && V.recog === r && V.restarts++ < 40) setTimeout(() => { if (V.on && V.recog === r) startSR(); }, 200);
+      if (V.on && !V.srDead && V.restarts++ < 60) setTimeout(() => { if (V.on && V.recog === r) startSR(); }, 150);
     };
     V.recog = r; r.start();
-  } catch (err) { V.srDead = true; if (!V.rec) micInfo('Live transcript is not available here. Tap the Note box and use the keyboard microphone.'); }
+  } catch (err) {
+    V.srDead = true;
+    if (S.settings.key) startRec(); else { stopVoice(); micInfo('Live speech is not available here. Tap the annotation box and use the keyboard microphone.'); }
+  }
 }
 async function stopVoice() {
   if (!V.on) return; V.on = false; clearInterval(V.timer);
   const clip = V.clip, it = V.item; clip.dur = Math.round((Date.now() - V.t0) / 1000);
+  if (V.vid) { try { V.vid.pause(); } catch { } }
+  $('micBtn').classList.remove('rec');
   const r = V.recog; V.recog = null; if (r) { try { r.stop(); } catch { } }
   if (V.rec) {
     const rec = V.rec;
@@ -504,11 +585,12 @@ async function stopVoice() {
     if (blob.size > 0) { clip.audioId = uid(); clip.mime = type; await DB.put('blobs', { id: clip.audioId, blob }); }
     V.rec = null; V.stream = null;
   }
-  if (r) await sleep(500);
   clip.live = [V.prev, V.sess].filter(Boolean).join(' ').trim();
+  // put the final words in the annotation, unless the user has since edited it by hand
+  if (it.note === V.written || V.written === null) it.note = joinSp(V.base, clip.live);
   if (!clip.live && !clip.audioId) it.voices = it.voices.filter(c => c !== clip);
   applySuggestions(it); await saveItem(it);
-  if (S.cur === it) { renderVoice(); renderFiling(); renderExtra(); renderAnnos(); }
+  if (S.cur === it) { showNote(it); renderVoice(); renderFiling(); renderExtra(); renderAnnos(); if (!$('micInfo').textContent.startsWith('Live') && !$('micInfo').textContent.startsWith('Micro')) micInfo(clip.live ? '' : clip.audioId ? 'Recorded. It will be typed out when you have signal.' : 'Nothing heard. Tap Talk and try again, or type the annotation.'); }
   if (!(S.settings.key && clip.audioId)) queueAnalyse(it);
   transcribeAll();
 }
@@ -529,6 +611,12 @@ async function transcribeAll() {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         c.cloud = ((await r.json()).text || '').trim();
       } catch { c.cloudFail = (c.cloudFail || 0) + 1; }
+      if (c.cloud && c.inNote) {
+        // the better cloud transcript replaces the live one inside the annotation
+        if (c.live && (it.note || '').includes(c.live)) it.note = it.note.replace(c.live, c.cloud);
+        else if (!c.live) it.note = joinSp(it.note, c.cloud);
+        if (S.cur === it && document.activeElement !== $('shNote')) showNote(it);
+      }
       applySuggestions(it); await saveItem(it);
       if (S.cur === it) { renderVoice(); renderFiling(); renderExtra(); renderAnnos(); }
       if (c.cloud) queueAnalyse(it);
@@ -539,23 +627,28 @@ async function transcribeAll() {
 /* ---------------- item sheet ---------------- */
 let sheetURLs = [];
 const fieldSel = (id, list, val, blank) => { $(id).innerHTML = opt('', blank) + list.map(x => opt(x, x, x === val)).join('') + (val && !list.includes(val) ? opt(val, val, true) : ''); };
-async function openItem(it) {
+async function openItem(it, fresh) {
   if (typeof it === 'string') it = S.items.find(x => x.id === it);
   if (!it) return;
-  S.cur = it; $('sheet').hidden = false; $('shRef').textContent = it.ref;
+  S.cur = it; $('sheet').hidden = false; $('shRef').textContent = it.ref; $('annoWrap').classList.toggle('isvid', it.kind === 'video');
   $('shMedia').innerHTML = it.thumb ? `<img src="${it.thumb}" alt="">` : ''; $('annoLayer').innerHTML = ''; $('annoSvg').innerHTML = '';
   getBlob(it.mediaId).then(b => {
     if (!b || S.cur !== it) return; const u = URL.createObjectURL(b); sheetURLs.push(u);
-    $('shMedia').innerHTML = it.kind === 'video' ? `<video src="${u}" controls playsinline preload="metadata" poster="${it.thumb && it.thumb.startsWith('data:image/jpeg') ? it.thumb : ''}"></video>` : `<img src="${u}" alt="Photo ${esc(it.ref)}">`;
+    $('shMedia').innerHTML = it.kind === 'video' ? `<video src="${u}" controls playsinline muted preload="auto" poster="${it.thumb && it.thumb.startsWith('data:image/jpeg') ? it.thumb : ''}"></video>` : `<img src="${u}" alt="Photo ${esc(it.ref)}">`;
     const im = $('shMedia').querySelector('img'); if (im) im.onload = renderAnnos;
+    const vd = sheetVideo(); if (vd && fresh && !V.on) { vd.muted = true; vd.play().catch(() => { }); }
   });
-  $('shNote').value = it.note || '';
+  $('shNote').value = it.note || ''; growNote();
+  $('talkHint').textContent = (it.note || '').trim() ? '' : it.kind === 'video' ? 'Tap Talk: the video replays and what you say is written into the annotation.' : 'Tap Talk and describe what the photo shows. The boxes and fields fill in as you speak.';
+  $('micLabel').textContent = it.kind === 'video' ? 'Talk over video' : (it.note || '').trim() ? 'Talk more' : 'Talk';
+  $('nextLabel').innerHTML = 'Approve &amp;<br>next ' + (it.kind === 'video' ? 'video' : 'photo');
   $('shLoc').value = it.siteLoc || '';
   $('shResp').value = it.resp || '';
   $('shProject').innerHTML = S.projects.map(p => opt(p.id, p.name, p.id === it.projectId)).join('');
   $('respList').innerHTML = (S.settings.recentResp || []).map(x => opt(x)).join('');
   migrateItem(it); $('aiInfo').textContent = it.aiPending && S.settings.aKey ? 'Waiting to analyse…' : (it.aiErr || '');
   micInfo(''); renderStamp(); renderVoice(); renderFiling(); renderExtra(); renderAnnos();
+  $('annoDetails').open = false;
   $('sheet').querySelector('.sheetbody').scrollTop = 0;
 }
 async function closeSheet() {
@@ -581,15 +674,17 @@ function renderStamp() {
     <div><span class="k">Project</span>${esc(p?.name || '')}</div>`;
   $('shFile').textContent = baseName(it) + '.' + extFor(it.mime, it.kind);
 }
-function renderClipText(c) { const t = document.querySelector(`textarea[data-clip="${c.id}"]`); if (t && document.activeElement !== t) t.value = clipText(c); }
 function renderVoice() {
   const it = S.cur; if (!it) return;
-  $('micBtn').classList.toggle('rec', V.on); if (!V.on) $('micLabel').textContent = (it.voices || []).length ? 'Add voice note' : 'Voice note';
-  $('audioBox').innerHTML = (it.voices || []).map((c, i) => `
-    <div class="clip" data-id="${c.id}" style="margin-top:8px">
-      <div class="muted small">Voice note ${i + 1}${c.dur ? ' · ' + c.dur + 's' : ''}${c.cloud ? ' · transcribed' : ''}${(V.on && V.clip === c) ? ' · recording…' : ''}
+  $('micBtn').classList.toggle('rec', V.on);
+  if (!V.on) $('micLabel').textContent = it.kind === 'video' ? 'Talk over video' : (it.note || '').trim() ? 'Talk more' : 'Talk';
+  const clips = (it.voices || []).filter(c => c.audioId || (!c.inNote && clipText(c)));
+  $('voiceDetails').hidden = !clips.length; $('voiceCount').textContent = clips.length;
+  $('audioBox').innerHTML = clips.map((c, i) => `
+    <div class="clip" data-id="${c.id}">
+      <div class="muted small">Recording ${i + 1}${c.dur ? ' · ' + c.dur + 's' : ''}${c.cloud ? ' · transcribed' : ''}${(V.on && V.clip === c) ? ' · recording…' : ''}
         ${c.audioId ? ` · <button class="btn small ghost" data-play="${c.id}">Play</button>` : ''} <button class="btn small ghost" data-delclip="${c.id}">Remove</button></div>
-      <textarea data-clip="${c.id}" rows="3" placeholder="${(V.on && V.clip === c) ? 'Listening…' : 'No transcript. Type here, or add an OpenAI key in Settings to transcribe the audio.'}">${esc(clipText(c))}</textarea>
+      ${!c.inNote && clipText(c) ? `<p class="small">${esc(clipText(c))}</p>` : ''}
     </div>`).join('');
 }
 function filingChips(boxId, items, cur, field, auto) {
@@ -637,7 +732,7 @@ function renderExtra() {
   $('aRun').hidden = !S.settings.aKey;
   if (!$('aiInfo').textContent) $('aiInfo').textContent = it.aiErr || (S.settings.aKey ? (it.aiPending ? 'Waiting to analyse…' : '') : '');
 }
-let liveT;
+let liveT, aiTypeT;
 function liveSuggest() { clearTimeout(liveT); liveT = setTimeout(() => { const it = S.cur; if (!it) return; applySuggestions(it); renderFiling(); renderExtra(); renderAnnos(); }, 400); }
 let saveT;
 const queueSave = () => { clearTimeout(saveT); saveT = setTimeout(() => S.cur && saveItem(S.cur), 500); };
@@ -715,7 +810,7 @@ function renderRecords() {
     if (fp && fp !== '*' && it.projectId !== fp) return false;
     if (fc && !(it.categories || []).includes(fc)) return false; if (ft && !(it.trades || []).includes(ft)) return false;
     if (ff === 'review' && it.reviewed) return false; if (ff === 'due' && !it.due) return false; if (ff === 'ready' && it.status !== 'Ready for inspection') return false;
-    if (ff === 'unfiled' && it.category) return false; if (ff === 'notext' && (it.note || transcriptOf(it))) return false;
+    if (ff === 'unfiled' && it.category) return false; if (ff === 'notext' && fullText(it)) return false;
     if (ff === 'open' && it.status !== 'Open') return false; if (ff === 'notexported' && it.exported) return false;
     if (q && !norm([it.ref, it.title, it.note, transcriptOf(it), (it.categories || []).join(' '), (it.trades || []).join(' '), it.activityName, it.activityId, it.safety, it.address, it.siteLoc, it.resp].join(' ')).includes(q)) return false;
     return true;
@@ -724,7 +819,7 @@ function renderRecords() {
   for (const it of list.slice(0, recLimit)) {
     const d = new Date(it.takenAt); const dk = ymdLocal(d);
     if (dk !== day) { day = dk; html += `<div class="day">${DAYS[d.getDay()]} ${fmtDate(d)}</div>`; }
-    const txt = it.note || transcriptOf(it);
+    const txt = it.title || fullText(it);
     html += `<button class="rec" data-open="${it.id}"><img src="${it.thumb || VID_PH}" alt="" loading="lazy"><div class="meta">
       <b>${esc(it.ref)} · ${fmtTime(d)}${it.kind === 'video' ? ' · video' : ''}${it.siteLoc ? ' · ' + esc(it.siteLoc) : ''}</b>
       ${it.title ? `<span class="t">${esc(it.title)}</span>` : ''}
@@ -1169,25 +1264,24 @@ function bind() {
   document.addEventListener('click', e => {
     const o = e.target.closest('[data-open]'); if (o) { openItem(o.dataset.open); return; }
     const mo = e.target.closest('[data-more]'); if (mo && S.cur) { pickMany(mo.dataset.more); return; }
-    const ad = e.target.closest('[data-adel]'); if (ad && S.cur) { S.cur.annos = S.cur.annos.filter(x => x.id !== ad.dataset.adel); S.cur.annosEdited = true; renderAnnos(); queueSave(); return; }
+    const ad = e.target.closest('[data-adel]'); if (ad && S.cur) { const it = S.cur; const x = it.annos.find(y => y.id === ad.dataset.adel); if (x && !x.user) it.hiddenTopics = [...(it.hiddenTopics || []), x.topic]; it.annos = it.annos.filter(y => y !== x); it.annosEdited = true; renderAnnos(); queueSave(); return; }
     const cm = e.target.closest('.chips button[data-f="categories"],.chips button[data-f="trades"]'); if (cm && S.cur) { setField(S.cur, cm.dataset.f, cm.dataset.v); return; }
     const c = e.target.closest('.chips button[data-f]'); if (c && S.cur) { const cur = c.dataset.f === 'activity' ? (S.cur.activityName ? S.cur.activityId + '|' + S.cur.activityName : '') : S.cur[c.dataset.f]; setField(S.cur, c.dataset.f, cur === c.dataset.v ? '' : c.dataset.v); return; }
     const ep = e.target.closest('[data-editproj]'); if (ep) { editProject(projById(ep.dataset.editproj)); return; }
     const up = e.target.closest('[data-useproj]'); if (up) { S.settings.projectId = up.dataset.useproj; S.lastAuto = up.dataset.useproj; saveSettings(); renderAll(); return; }
     const pl = e.target.closest('[data-play]'); if (pl && S.cur) { const c2 = S.cur.voices.find(x => x.id === pl.dataset.play); getBlob(c2?.audioId).then(b => { if (!b) return; const u = URL.createObjectURL(b); sheetURLs.push(u); const a = new Audio(u); a.play().catch(() => toast('Could not play audio')); }); return; }
-    const dc = e.target.closest('[data-delclip]'); if (dc && S.cur) { (async () => { if (!(await confirmDlg('Remove voice note', 'Remove this voice note and its transcript?', 'Remove', 'danger'))) return; const it = S.cur; const c2 = it.voices.find(x => x.id === dc.dataset.delclip); if (c2?.audioId) await DB.del('blobs', c2.audioId); it.voices = it.voices.filter(x => x !== c2); applySuggestions(it); await saveItem(it); renderVoice(); renderFiling(); })(); return; }
+    const dc = e.target.closest('[data-delclip]'); if (dc && S.cur) { (async () => { if (!(await confirmDlg('Remove recording', 'Remove this audio recording? The annotation text stays.', 'Remove', 'danger'))) return; const it = S.cur; const c2 = it.voices.find(x => x.id === dc.dataset.delclip); if (c2?.audioId) await DB.del('blobs', c2.audioId); it.voices = it.voices.filter(x => x !== c2); applySuggestions(it); await saveItem(it); renderVoice(); renderFiling(); })(); return; }
     const lb = e.target.closest('[data-list]'); if (lb) { editListText(lb.dataset.list, { trades: 'Trades', categories: 'Categories', safety: 'Safety topics' }[lb.dataset.list]); return; }
     const rg = e.target.closest('[data-range]'); if (rg) { setRange(rg.dataset.range); return; }
     if (e.target.id === 'moreRec') { recLimit += 150; renderRecords(); }
   });
   document.addEventListener('input', e => {
     const t = e.target; if (!S.cur) return;
-    if (t.dataset.clip) { const c = S.cur.voices.find(x => x.id === t.dataset.clip); if (c) { c.text = t.value; liveSuggest(); queueSave(); } }
-    else if (t.id === 'shNote') { S.cur.note = t.value; liveSuggest(); queueSave(); }
+    if (t.id === 'shNote') { const it = S.cur; it.note = t.value; growNote(); $('talkHint').textContent = ''; liveSuggest(); queueSave(); clearTimeout(aiTypeT); aiTypeT = setTimeout(() => { if (S.cur === it && !V.on) queueAnalyse(it); }, 4000); }
     else if (t.id === 'shLoc') { S.cur.siteLoc = t.value; S.cur.manual.siteLoc = true; S.cur.auto.siteLoc = false; liveSuggest(); queueSave(); }
     else if (t.id === 'shResp') { S.cur.resp = t.value; S.cur.manual.resp = true; S.cur.auto.resp = false; queueSave(); }
     else if (t.id === 'shTitle') { S.cur.title = t.value; S.cur.manual.title = true; S.cur.auto.title = false; queueSave(); }
-    else if (t.dataset.atext || t.dataset.atopic) { const a = (S.cur.annos || []).find(x => x.id === (t.dataset.atext || t.dataset.atopic)); if (a) { if (t.dataset.atext) a.text = t.value; else a.topic = t.value; S.cur.annosEdited = true; renderAnnosLight(); queueSave(); } }
+    else if (t.dataset.atext || t.dataset.atopic) { const a = (S.cur.annos || []).find(x => x.id === (t.dataset.atext || t.dataset.atopic)); if (a) { if (t.dataset.atext) a.text = t.value; else a.topic = t.value; a.user = true; S.cur.annosEdited = true; renderAnnosLight(); liveSuggest(); queueSave(); } }
   });
   $('shSafety').onchange = e => setField(S.cur, 'safety', e.target.value);
   $('shActivity').onchange = e => setField(S.cur, 'activity', e.target.value);
@@ -1195,7 +1289,7 @@ function bind() {
   $('shStatus').onchange = e => setField(S.cur, 'status', e.target.value);
   $('shDue').onchange = e => setField(S.cur, 'due', e.target.value);
   $('shDueType').onchange = e => setField(S.cur, 'dueType', e.target.value);
-  const approve = async () => { const it = S.cur; if (!it) return; it.reviewed = true; it.reviewAgain = false; it.reviewedAt = new Date().toISOString(); it.note = $('shNote').value; await saveItem(it); };
+  const approve = async () => { const it = S.cur; if (!it) return; if (V.on) await stopVoice(); it.reviewed = true; it.reviewAgain = false; it.reviewedAt = new Date().toISOString(); it.note = $('shNote').value; await saveItem(it); };
   $('shApprove').onclick = async () => { await approve(); await closeSheet(); };
   $('aShow').onchange = e => { if (!S.cur) return; S.cur.showAnnos = e.target.checked; renderAnnos(); queueSave(); };
   $('aAdd').onclick = addAnno;
@@ -1242,6 +1336,14 @@ function bind() {
 }
 
 async function init() {
+  // An old cached page with new code (or the reverse) can't work: clear the caches and reload once.
+  if (window.SR_BUILD !== VERSION) {
+    if (!sessionStorage.getItem('srReload')) {
+      sessionStorage.setItem('srReload', '1');
+      try { for (const r of (await navigator.serviceWorker?.getRegistrations?.()) || []) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k); } catch { }
+      location.reload(); return;
+    }
+  } else sessionStorage.removeItem('srReload');
   try { await load(); } catch (e) { document.body.innerHTML = '<p style="padding:20px">Storage is not available in this browser mode (' + esc(e.message) + '). Open the app in Safari, not a private tab.</p>'; return; }
   bind(); renderAll(); startGPS();
   $('installHint').hidden = !(isIOS && !standalone);

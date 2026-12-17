@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=1.2.0">
 </head>
 <body>
 <header id="top">
@@ -207,30 +207,15 @@
       <svg id="annoSvg" class="annosvg" aria-hidden="true"></svg>
       <div id="annoLayer" class="annolayer"></div>
     </div>
-    <div id="annoTools" class="row gap wrap annotools">
-      <label class="check"><input id="aShow" type="checkbox" checked> Annotations on photo</label>
-      <button id="aAdd" class="btn small">Add box</button>
-      <button id="aRun" class="btn small">Re-analyse</button>
-    </div>
+    <p id="talkHint" class="talkhint"></p>
+    <label class="field annofield"><span>Annotation <span class="muted small">(spoken or typed, fills in everything below)</span></span>
+      <textarea id="shNote" rows="3" placeholder="Tap Talk and speak, or type here. E.g. Crack in slab at grid C4 level 3, concreter to rectify by Friday."></textarea></label>
+    <div id="micInfo" class="micinfo" hidden></div>
     <p id="aiInfo" class="muted small"></p>
-    <div id="annoList"></div>
-    <div id="shStamp" class="stamp"></div>
-
-    <div class="voice">
-      <button id="micBtn" class="mic" aria-label="Record voice note">
-        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" fill="none"/></svg>
-        <span id="micLabel">Voice note</span>
-      </button>
-      <div id="micInfo" class="muted small"></div>
-      <div id="audioBox"></div>
-    </div>
-
-    <label class="field"><span>Note</span>
-      <textarea id="shNote" rows="3" placeholder="Speak with the button above, or tap here and use the keyboard microphone"></textarea></label>
     <label class="field" id="fTitle"><span>Summary</span><input id="shTitle" autocomplete="off"></label>
 
     <div class="sugg">
-      <div class="sughead"><b>Filing</b><span class="muted small">Filled in from your note. Tap to add or remove. Orange outline means suggested, not yet approved.</span></div>
+      <div class="sughead"><b>Filing</b><span class="muted small">Orange outline means filled in automatically, not yet approved. Tap to add or remove.</span></div>
       <div class="sg"><span class="sgl">Category</span><div id="sgCategory" class="chips"></div></div>
       <div class="sg"><span class="sgl">Trade</span><div id="sgTrade" class="chips"></div></div>
       <div class="sg"><span class="sgl">Programme</span><div id="sgActivity" class="chips"></div></div>
@@ -249,12 +234,29 @@
       <label class="field" id="fLoc"><span>Where on site</span><input id="shLoc" list="siteLocList" autocomplete="off"></label>
       <label class="field"><span>Project</span><select id="shProject"></select></label>
     </div>
+
+    <details class="adv" id="annoDetails"><summary>Edit boxes on photo</summary>
+      <div id="annoTools" class="row gap wrap annotools">
+        <label class="check"><input id="aShow" type="checkbox" checked> Show on photo</label>
+        <button id="aAdd" class="btn small">Add box</button>
+        <button id="aRun" class="btn small">Re-analyse</button>
+      </div>
+      <div id="annoList"></div>
+    </details>
+    <details class="adv" id="voiceDetails" hidden><summary>Audio recordings (<span id="voiceCount">0</span>)</summary>
+      <div id="audioBox"></div>
+    </details>
+    <div id="shStamp" class="stamp"></div>
     <p class="muted small">File name in export: <span id="shFile"></span></p>
-    <div class="row gap wrap">
-      <button id="shApprove" class="btn primary grow">Approve</button>
-      <button id="shNext" class="btn grow">Approve and take another</button>
-    </div>
     <div class="row gap"><button id="shDelete" class="btn danger">Delete</button></div>
+  </div>
+  <div class="sheetbar">
+    <button id="micBtn" class="mic" aria-label="Talk: record the annotation by voice">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+      <span id="micLabel">Talk</span>
+    </button>
+    <button id="shApprove" class="btn primary">Approve</button>
+    <button id="shNext" class="btn next"><span id="nextLabel">Approve &amp;<br>next photo</span></button>
   </div>
 </div>
 
@@ -268,8 +270,9 @@
 </div>
 <div id="toast" class="toast" hidden></div>
 
-<script src="data.js"></script>
-<script src="ai.js"></script>
-<script src="app.js"></script>
+<script>window.SR_BUILD = '1.2.0';</script>
+<script src="data.js?v=1.2.0"></script>
+<script src="ai.js?v=1.2.0"></script>
+<script src="app.js?v=1.2.0"></script>
 </body>
 </html>
